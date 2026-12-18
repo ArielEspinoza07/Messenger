@@ -1,0 +1,39 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace ArielEspinoza.Messenger.EntityFrameworkCore;
+
+/// <summary>Adds the Messenger messages table to an Entity Framework Core model.</summary>
+public static class ModelBuilderExtensions
+{
+    /// <summary>
+    /// Maps the table that holds the queued messages. Call it from <c>OnModelCreating</c> of the application's
+    /// <see cref="DbContext"/>, then add a migration: Messenger never creates tables itself.
+    /// </summary>
+    /// <param name="modelBuilder">The model builder.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="schema">The schema, or <see langword="null"/> for the default one.</param>
+    /// <returns>The same <paramref name="modelBuilder"/>, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="tableName"/> is empty.</exception>
+    public static ModelBuilder AddMessengerMessages(
+        this ModelBuilder modelBuilder,
+        string tableName = "messenger_messages",
+        string? schema = null)
+    {
+        ArgumentNullException.ThrowIfNull(modelBuilder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        modelBuilder.Entity<MessengerMessage>(message =>
+        {
+            message.ToTable(tableName, schema);
+            message.HasKey(m => m.Id);
+            message.Property(m => m.Id).ValueGeneratedOnAdd();
+            message.Property(m => m.QueueName).HasMaxLength(80).IsRequired();
+            message.Property(m => m.Body).IsRequired();
+            message.Property(m => m.Headers).IsRequired();
+            message.HasIndex(m => new { m.QueueName, m.AvailableAt, m.Id });
+        });
+
+        return modelBuilder;
+    }
+}
