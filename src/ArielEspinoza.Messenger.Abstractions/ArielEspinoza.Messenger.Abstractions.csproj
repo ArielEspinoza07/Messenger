@@ -1,2 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Contracts of ArielEspinoza.Messenger: message bus, handlers, envelope and stamps, middleware, transports and serialization.</Description>
+    <PackageTags>messenger;message-bus;messaging;queue;abstractions;contracts;dotnet</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ArielEspinoza.Results" />
+  </ItemGroup>
+
 </Project>

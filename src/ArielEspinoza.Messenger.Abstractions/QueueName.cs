@@ -1,0 +1,36 @@
+namespace ArielEspinoza.Messenger.Abstractions;
+
+/// <summary>
+/// The name of a queue: a named destination on a transport. Declare each name once, for example in a static class of
+/// the application, and use that value in routes and transports instead of repeating the string.
+/// </summary>
+/// <remarks>
+/// The value is what transports store, so renaming the C# member that holds a queue name is safe; changing the value
+/// orphans the messages waiting in the old queue. Values are limited to what every transport accepts: 1 to 80 ASCII
+/// letters, digits, hyphens or underscores.
+/// </remarks>
+public sealed record QueueName
+{
+    private const int MaxLength = 80;
+
+    /// <summary>Creates a queue name.</summary>
+    /// <param name="value">1 to 80 ASCII letters, digits, hyphens or underscores.</param>
+    /// <exception cref="ArgumentException"><paramref name="value"/> is empty, too long or has other characters.</exception>
+    public QueueName(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value);
+
+        if (value.Length > MaxLength || !value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            throw new ArgumentException(
+                $"Queue name '{value}' is invalid: use 1 to {MaxLength} ASCII letters, digits, hyphens or underscores.",
+                nameof(value));
+
+        Value = value;
+    }
+
+    /// <summary>The name stored by transports.</summary>
+    public string Value { get; }
+
+    /// <inheritdoc/>
+    public override string ToString() => Value;
+}
