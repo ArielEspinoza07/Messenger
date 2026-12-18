@@ -180,6 +180,44 @@ public sealed class MessengerWorkerTests : IAsyncDisposable
         Assert.Equal(["Slow:started", "Slow:finished"], _probe.Entries);
     }
 
+    [Fact]
+    public async Task Worker_CommitsATransactionalSenderInANewScope()
+    {
+        var services = new ServiceCollection();
+        services.AddFakeLogging();
+        services.AddSingleton(_probe);
+        services.AddScoped<ScopeMarker>();
+        services.AddScoped<TransactionalTransport>();
+        services.AddMessenger(m => m
+            .AddInMemoryTransport(Queues.Async)
+            .AddTransport<TransactionalTransport>(Queues.Failed)
+            .FailureQueue(Queues.Failed)
+            .AddHandler<ScopedFailingHandler>()
+            .Route<ScopedFailingJob>().To(Queues.Async)
+            .AddWorker(Queues.Async));
+        _provider = services.BuildServiceProvider();
+        _worker = Assert.Single(_provider.GetServices<IHostedService>());
+        await _worker.StartAsync(Ct);
+
+        await DispatchAsync(new ScopedFailingJob());
+        await _probe.WaitForAsync(2);
+
+        var handlerScope = _probe.Entries[0]["Handler:".Length..];
+        Assert.StartsWith("Committed:failed:ScopedFailingJob:", _probe.Entries[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(handlerScope, _probe.Entries[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddMessenger_RegistersTheConfiguredQueues()
+    {
+        var services = new ServiceCollection();
+        services.AddMessenger(m => m.AddInMemoryTransport(Queues.Failed).FailureQueue(Queues.Failed));
+
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Equal(new MessengerQueues(Queues.Failed), provider.GetRequiredService<MessengerQueues>());
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_worker is not null)

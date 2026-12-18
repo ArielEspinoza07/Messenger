@@ -39,6 +39,7 @@ public static class ServiceCollectionExtensions
 
         var configuration = builder.Build();
         services.AddSingleton(configuration);
+        services.AddSingleton(new MessengerQueues(configuration.FailureQueue));
         services.AddSingleton<MessageRouter>();
         services.TryAddScoped<MessageContext>();
         services.TryAddScoped<IMessageContext>(sp => sp.GetRequiredService<MessageContext>());

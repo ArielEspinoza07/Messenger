@@ -92,7 +92,7 @@ internal sealed partial class MessengerWorker(
         try
         {
             if (outcome.Result.IsFailure)
-                await HandleFailureAsync(scope.ServiceProvider, envelope, outcome, ct);
+                await HandleFailureAsync(envelope, outcome, ct);
 
             await received.AckAsync(ct);
         }
@@ -103,8 +103,13 @@ internal sealed partial class MessengerWorker(
         }
     }
 
-    private async Task HandleFailureAsync(IServiceProvider services, Envelope envelope, HandlingOutcome outcome, CancellationToken ct)
+    // In a new scope: the scope of the failed handlers may hold changes they did not save, and a transactional sender
+    // commits its scope.
+    private async Task HandleFailureAsync(Envelope envelope, HandlingOutcome outcome, CancellationToken ct)
     {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+
         var messageName = envelope.Message.GetType().Name;
         var error = outcome.Result.Error;
         var retry = (envelope.Last<RedeliveryStamp>()?.RetryCount ?? 0) + 1;
@@ -134,10 +139,13 @@ internal sealed partial class MessengerWorker(
         await SendAsync(services, failureQueue, next.Without<ErrorDetailsStamp>().With(new ErrorDetailsStamp(error.Code, error.Message)), ct);
     }
 
-    private Task SendAsync(IServiceProvider services, QueueName destination, Envelope envelope, CancellationToken ct)
+    private async Task SendAsync(IServiceProvider services, QueueName destination, Envelope envelope, CancellationToken ct)
     {
         var sender = (IMessageSender)services.GetRequiredService(configuration.Transports[destination]);
-        return sender.SendAsync(destination, envelope, ct);
+        await sender.SendAsync(destination, envelope, ct);
+
+        if (sender is ITransactionalMessageSender transactional)
+            await transactional.CommitAsync(ct);
     }
 
     [LoggerMessage(EventId = 20, Level = LogLevel.Error, Message = "Receiving from queue '{Queue}' failed; retrying in {Delay}.")]
