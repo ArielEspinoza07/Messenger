@@ -1,0 +1,234 @@
+using System.Reflection;
+
+using ArielEspinoza.Messenger.Abstractions;
+using ArielEspinoza.Messenger.Routing;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace ArielEspinoza.Messenger;
+
+/// <summary>Configures Messenger: handlers, transports and their queues, routes, aliases and middleware.</summary>
+/// <remarks>The configuration is validated when <c>AddMessenger</c> finishes; an invalid one throws there.</remarks>
+public sealed class MessengerBuilder
+{
+    private readonly Dictionary<Type, MessageRoute> _routes = [];
+    private readonly Dictionary<QueueName, Type> _transports = [];
+    private readonly Dictionary<Type, string> _aliases = [];
+    private readonly List<Type> _dispatchMiddleware = [];
+    private readonly List<Type> _handleMiddleware = [];
+    private QueueName? _failureQueue;
+
+    internal MessengerBuilder(IServiceCollection services) => Services = services;
+
+    /// <summary>The service collection, for packages that extend the builder, such as transports.</summary>
+    public IServiceCollection Services { get; }
+
+    /// <summary>Starts the route of <typeparamref name="TMessage"/>, a message type, base class or interface.</summary>
+    /// <typeparam name="TMessage">The type to route; the most specific route of a message wins.</typeparam>
+    /// <returns>A builder to choose the destination.</returns>
+    /// <exception cref="ArgumentException"><typeparamref name="TMessage"/> is <see cref="object"/>.</exception>
+    public RouteBuilder Route<TMessage>()
+        where TMessage : class
+    {
+        if (typeof(TMessage) == typeof(object))
+            throw new ArgumentException("Route a message type, base class or interface, not object.", nameof(TMessage));
+
+        return new RouteBuilder(this, typeof(TMessage));
+    }
+
+    /// <summary>
+    /// Registers the queues of a transport. The transport package registers <typeparamref name="TTransport"/> in the
+    /// service collection with the lifetime it needs; this method only maps the queues to it.
+    /// </summary>
+    /// <typeparam name="TTransport">The transport; it also implements <see cref="IMessageReceiver"/> to be consumed.</typeparam>
+    /// <param name="queues">The queues the transport holds.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="queues"/> or one of them is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="queues"/> is empty.</exception>
+    /// <exception cref="InvalidOperationException">A queue is already registered on a transport.</exception>
+    public MessengerBuilder AddTransport<TTransport>(params QueueName[] queues)
+        where TTransport : class, IMessageSender
+    {
+        ArgumentNullException.ThrowIfNull(queues);
+        if (queues.Length == 0)
+            throw new ArgumentException("A transport needs at least one queue.", nameof(queues));
+
+        foreach (var queue in queues)
+        {
+            ArgumentNullException.ThrowIfNull(queue, nameof(queues));
+
+            if (_transports.TryGetValue(queue, out var existing))
+                throw new InvalidOperationException(
+                    $"Queue '{queue}' is already registered on transport '{existing.Name}'.");
+
+            _transports.Add(queue, typeof(TTransport));
+        }
+
+        return this;
+    }
+
+    /// <summary>Sets the queue that receives messages that failed for good.</summary>
+    /// <param name="queue">A queue registered on a transport.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="queue"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">A failure queue is already set.</exception>
+    public MessengerBuilder FailureQueue(QueueName queue)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        if (_failureQueue is not null)
+            throw new InvalidOperationException($"The failure queue is already set to '{_failureQueue}'.");
+
+        _failureQueue = queue;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the name that identifies <typeparamref name="TMessage"/> in serialized messages, instead of its full type
+    /// name, so messages waiting in a queue survive renaming or moving the class.
+    /// </summary>
+    /// <typeparam name="TMessage">The message type.</typeparam>
+    /// <param name="alias">A stable name, such as <c>orders.placed</c>.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentException"><paramref name="alias"/> is empty.</exception>
+    /// <exception cref="InvalidOperationException">The type already has an alias, or another type uses it.</exception>
+    public MessengerBuilder Message<TMessage>(string alias)
+        where TMessage : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(alias);
+
+        if (_aliases.TryGetValue(typeof(TMessage), out var existing))
+            throw new InvalidOperationException($"'{typeof(TMessage).Name}' already has the alias '{existing}'.");
+
+        var owner = _aliases.FirstOrDefault(a => a.Value == alias).Key;
+        if (owner is not null)
+            throw new InvalidOperationException($"Alias '{alias}' is already used by '{owner.Name}'.");
+
+        _aliases.Add(typeof(TMessage), alias);
+        return this;
+    }
+
+    /// <summary>Registers a handler with a scoped lifetime under every <see cref="IMessageHandler{TMessage}"/> it implements.</summary>
+    /// <typeparam name="THandler">A concrete handler class.</typeparam>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentException"><typeparamref name="THandler"/> is abstract or implements no message handler.</exception>
+    public MessengerBuilder AddHandler<THandler>()
+        where THandler : class
+    {
+        var handlerType = typeof(THandler);
+        if (handlerType.IsAbstract || handlerType.IsGenericTypeDefinition)
+            throw new ArgumentException($"Handler '{handlerType.Name}' must be a concrete, non-generic class.", nameof(THandler));
+
+        if (!AddHandlerInterfaces(handlerType))
+            throw new ArgumentException($"'{handlerType.Name}' does not implement IMessageHandler<TMessage>.", nameof(THandler));
+
+        return this;
+    }
+
+    /// <summary>
+    /// Scans <paramref name="assemblies"/> for concrete, non-generic message handlers and registers them with a scoped
+    /// lifetime. A handler registered twice still runs once.
+    /// </summary>
+    /// <param name="assemblies">The assemblies to scan; duplicates are ignored.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="assemblies"/> is empty.</exception>
+    public MessengerBuilder AddHandlersFromAssemblies(params Assembly[] assemblies)
+    {
+        ArgumentNullException.ThrowIfNull(assemblies);
+        if (assemblies.Length == 0)
+            throw new ArgumentException("At least one assembly must be provided to scan for handlers.", nameof(assemblies));
+
+        var handlerTypes = assemblies
+            .Distinct()
+            .SelectMany(a => a.GetTypes())
+            .Where(t => t is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false });
+
+        foreach (var handlerType in handlerTypes)
+            AddHandlerInterfaces(handlerType);
+
+        return this;
+    }
+
+    /// <summary>Adds middleware that runs once when a message is dispatched, before it is sent or handled.</summary>
+    /// <typeparam name="TMiddleware">The middleware, registered with a scoped lifetime.</typeparam>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="InvalidOperationException">The middleware is already added as dispatch middleware.</exception>
+    public MessengerBuilder UseDispatchMiddleware<TMiddleware>()
+        where TMiddleware : class, IMessageMiddleware
+        => AddMiddleware<TMiddleware>(_dispatchMiddleware, "dispatch");
+
+    /// <summary>
+    /// Adds middleware that runs once around the handlers: in the dispatch for an unrouted message, or in the worker
+    /// for a routed one.
+    /// </summary>
+    /// <typeparam name="TMiddleware">The middleware, registered with a scoped lifetime.</typeparam>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="InvalidOperationException">The middleware is already added as handle middleware.</exception>
+    public MessengerBuilder UseHandleMiddleware<TMiddleware>()
+        where TMiddleware : class, IMessageMiddleware
+        => AddMiddleware<TMiddleware>(_handleMiddleware, "handle");
+
+    internal MessengerBuilder AddRoute(Type messageType, MessageRoute route)
+    {
+        if (!_routes.TryAdd(messageType, route))
+            throw new InvalidOperationException($"'{messageType.Name}' already has a route.");
+
+        return this;
+    }
+
+    internal MessengerConfiguration Build()
+    {
+        var registered = string.Join(", ", _transports.Keys.Select(q => $"'{q}'"));
+        string Unregistered(string usage, QueueName queue) =>
+            $"{usage} targets queue '{queue}', which is not registered on any transport. "
+            + (_transports.Count == 0 ? "No queue is registered." : $"Registered: {registered}.");
+
+        foreach (var (messageType, route) in _routes)
+        {
+            if (route.Queue is { } queue && !_transports.ContainsKey(queue))
+                throw new InvalidOperationException(Unregistered($"The route of '{messageType.Name}'", queue));
+        }
+
+        if (_failureQueue is not null && !_transports.ContainsKey(_failureQueue))
+            throw new InvalidOperationException(Unregistered("The failure queue", _failureQueue));
+
+        foreach (var transportType in _transports.Values.Distinct())
+        {
+            if (!Services.Any(d => !d.IsKeyedService && d.ServiceType == transportType))
+                throw new InvalidOperationException(
+                    $"Transport '{transportType.Name}' has queues but is not registered in the service collection.");
+        }
+
+        return new MessengerConfiguration(
+            new Dictionary<Type, MessageRoute>(_routes),
+            new Dictionary<QueueName, Type>(_transports),
+            _failureQueue,
+            new Dictionary<Type, string>(_aliases),
+            [.. _dispatchMiddleware],
+            [.. _handleMiddleware]);
+    }
+
+    private bool AddHandlerInterfaces(Type handlerType)
+    {
+        var handlerInterfaces = handlerType.GetInterfaces()
+            .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IMessageHandler<>))
+            .ToList();
+
+        foreach (var handlerInterface in handlerInterfaces)
+            Services.TryAddEnumerable(ServiceDescriptor.Scoped(handlerInterface, handlerType));
+
+        return handlerInterfaces.Count > 0;
+    }
+
+    private MessengerBuilder AddMiddleware<TMiddleware>(List<Type> pipeline, string kind)
+        where TMiddleware : class, IMessageMiddleware
+    {
+        if (pipeline.Contains(typeof(TMiddleware)))
+            throw new InvalidOperationException($"'{typeof(TMiddleware).Name}' is already added as {kind} middleware.");
+
+        Services.TryAddScoped<TMiddleware>();
+        pipeline.Add(typeof(TMiddleware));
+        return this;
+    }
+}

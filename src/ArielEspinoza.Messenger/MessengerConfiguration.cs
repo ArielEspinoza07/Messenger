@@ -1,0 +1,13 @@
+using ArielEspinoza.Messenger.Abstractions;
+using ArielEspinoza.Messenger.Routing;
+
+namespace ArielEspinoza.Messenger;
+
+// The validated configuration built by MessengerBuilder.
+internal sealed record MessengerConfiguration(
+    IReadOnlyDictionary<Type, MessageRoute> Routes,
+    IReadOnlyDictionary<QueueName, Type> Transports,
+    QueueName? FailureQueue,
+    IReadOnlyDictionary<Type, string> Aliases,
+    IReadOnlyList<Type> DispatchMiddleware,
+    IReadOnlyList<Type> HandleMiddleware);

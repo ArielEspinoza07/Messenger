@@ -1,5 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Transport-agnostic message bus for .NET: synchronous or queued delivery by routing, middleware, a worker with retries and a failure queue, inspired by Symfony Messenger.</Description>
+    <PackageTags>messenger;message-bus;messaging;queue;worker;outbox;dotnet</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\ArielEspinoza.Messenger.Abstractions\ArielEspinoza.Messenger.Abstractions.csproj" />
   </ItemGroup>
+
 </Project>
