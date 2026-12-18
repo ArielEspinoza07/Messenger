@@ -1,0 +1,2 @@
+# Normalize line endings to LF everywhere (repository and working copy) for consistent diffs across OSes.
+* text=auto eol=lf

@@ -1,0 +1,28 @@
+<Project>
+  <!-- Nested props stop MSBuild's upward search: import the root file explicitly -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- Settings of every package. The version comes from the v* tag (see .github/workflows/publish.yml). -->
+  <PropertyGroup>
+    <Authors>Ariel Espinoza</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/ArielEspinoza07/Messenger</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ArielEspinoza07/Messenger.git</RepositoryUrl>
+
+    <!-- SourceLink: the repository URL comes from the git remote when the package is built -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+
+    <!-- Symbol packages (.snupkg) and XML documentation for IntelliSense -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)..\README.md" Pack="true" PackagePath="\" />
+    <!-- Each package is tested by its own <Package>.Tests project -->
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+</Project>

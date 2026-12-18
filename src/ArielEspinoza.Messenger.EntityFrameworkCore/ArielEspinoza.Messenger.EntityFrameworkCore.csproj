@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\ArielEspinoza.Messenger\ArielEspinoza.Messenger.csproj" />
+  </ItemGroup>
+</Project>

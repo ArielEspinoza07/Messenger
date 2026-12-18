@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ArielEspinoza.Messenger.Abstractions/ArielEspinoza.Messenger.Abstractions.csproj" />
+    <Project Path="src/ArielEspinoza.Messenger.EntityFrameworkCore/ArielEspinoza.Messenger.EntityFrameworkCore.csproj" />
+    <Project Path="src/ArielEspinoza.Messenger/ArielEspinoza.Messenger.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ArielEspinoza.Messenger.Abstractions.Tests/ArielEspinoza.Messenger.Abstractions.Tests.csproj" />
+    <Project Path="tests/ArielEspinoza.Messenger.EntityFrameworkCore.Tests/ArielEspinoza.Messenger.EntityFrameworkCore.Tests.csproj" />
+    <Project Path="tests/ArielEspinoza.Messenger.Tests/ArielEspinoza.Messenger.Tests.csproj" />
+  </Folder>
+</Solution>
