@@ -1,6 +1,7 @@
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Handling;
 using ArielEspinoza.Messenger.Routing;
+using ArielEspinoza.Messenger.Serialization;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -36,6 +37,7 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<IMessageContext>(sp => sp.GetRequiredService<MessageContext>());
         services.TryAddScoped<MessageHandling>();
         services.TryAddScoped<IMessageBus, MessageBus>();
+        services.TryAddSingleton<IMessageSerializer, JsonMessageSerializer>();
 
         return services;
     }

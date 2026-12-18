@@ -1,0 +1,170 @@
+using System.Text;
+using System.Text.Json;
+
+using ArielEspinoza.Messenger.Abstractions;
+using ArielEspinoza.Messenger.Serialization;
+using ArielEspinoza.Messenger.Tests.Support;
+
+using Microsoft.Extensions.DependencyInjection;
+
+namespace ArielEspinoza.Messenger.Tests;
+
+public sealed class JsonMessageSerializerTests
+{
+    public sealed record OrderCreated(Guid OrderId, decimal Total);
+
+    public sealed record SendableMarker(string Value) : ISendableStamp;
+
+    private static IMessageSerializer Serializer(Action<MessengerBuilder>? configure = null)
+    {
+        var services = new ServiceCollection();
+        services.AddMessenger(m => configure?.Invoke(m));
+        return services.BuildServiceProvider().GetRequiredService<IMessageSerializer>();
+    }
+
+    [Fact]
+    public void RoundTrip_RebuildsTheMessage()
+    {
+        var serializer = Serializer();
+        var message = new OrderCreated(Guid.NewGuid(), 12.5m);
+
+        var envelope = serializer.Deserialize(serializer.Serialize(new Envelope(message)));
+
+        Assert.Equal(message, envelope.Message);
+    }
+
+    [Fact]
+    public void Serialize_WritesCamelCaseJsonAndTheHeaders()
+    {
+        var serializer = Serializer();
+
+        var serialized = serializer.Serialize(new Envelope(new OrderCreated(Guid.Empty, 3m)));
+
+        Assert.Equal("""{"orderId":"00000000-0000-0000-0000-000000000000","total":3}""", Encoding.UTF8.GetString(serialized.Body.Span));
+        Assert.Equal(
+            $"{typeof(OrderCreated).FullName}, {typeof(OrderCreated).Assembly.GetName().Name}",
+            serialized.Headers["type"]);
+        Assert.Equal("application/json", serialized.Headers["content-type"]);
+        Assert.False(serialized.Headers.ContainsKey("stamps"));
+    }
+
+    [Fact]
+    public void Serialize_WithAnAlias_UsesTheAliasAsTheType()
+    {
+        var serializer = Serializer(m => m.Message<OrderCreated>("orders.created"));
+        var message = new OrderCreated(Guid.NewGuid(), 1m);
+
+        var serialized = serializer.Serialize(new Envelope(message));
+
+        Assert.Equal("orders.created", serialized.Headers["type"]);
+        Assert.Equal(message, serializer.Deserialize(serialized).Message);
+    }
+
+    [Fact]
+    public void Deserialize_AFullTypeName_WorksEvenWhenTheTypeHasAnAlias()
+    {
+        var withoutAlias = Serializer();
+        var withAlias = Serializer(m => m.Message<OrderCreated>("orders.created"));
+        var message = new OrderCreated(Guid.NewGuid(), 1m);
+
+        var envelope = withAlias.Deserialize(withoutAlias.Serialize(new Envelope(message)));
+
+        Assert.Equal(message, envelope.Message);
+    }
+
+    [Fact]
+    public void RoundTrip_KeepsOnlySendableStampsInOrder()
+    {
+        var serializer = Serializer();
+        var envelope = new Envelope(
+            new OrderCreated(Guid.NewGuid(), 1m),
+            new HandledStamp("First"),
+            new DelayStamp(TimeSpan.FromSeconds(5)),
+            new RedeliveryStamp(2),
+            new SendableMarker("custom"),
+            new HandledStamp("Second"),
+            new ErrorDetailsStamp("Code", "Description"));
+
+        var rebuilt = serializer.Deserialize(serializer.Serialize(envelope));
+
+        Assert.Equal<IStamp>(
+            [
+                new HandledStamp("First"),
+                new RedeliveryStamp(2),
+                new SendableMarker("custom"),
+                new HandledStamp("Second"),
+                new ErrorDetailsStamp("Code", "Description"),
+            ],
+            rebuilt.Stamps);
+    }
+
+    [Fact]
+    public void Deserialize_WithoutATypeHeader_Throws()
+    {
+        var serializer = Serializer();
+
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => serializer.Deserialize(new SerializedEnvelope("{}"u8.ToArray(), new Dictionary<string, string>())));
+
+        Assert.Equal("The serialized message has no 'type' header.", exception.Message);
+    }
+
+    [Fact]
+    public void Deserialize_AnUnknownType_ThrowsAndSuggestsAnAlias()
+    {
+        var serializer = Serializer();
+        var headers = new Dictionary<string, string> { ["type"] = "MyApp.Removed.OrderCreated, MyApp" };
+
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => serializer.Deserialize(new SerializedEnvelope("{}"u8.ToArray(), headers)));
+
+        Assert.Contains("register an alias with Message<T>(alias)", exception.Message);
+    }
+
+    [Fact]
+    public void Deserialize_AStampHeaderWithATypeThatIsNotAStamp_Throws()
+    {
+        var serializer = Serializer();
+        var serialized = serializer.Serialize(new Envelope(new OrderCreated(Guid.NewGuid(), 1m)));
+        var notAStamp = $"{typeof(OrderCreated).FullName}, {typeof(OrderCreated).Assembly.GetName().Name}";
+        var headers = new Dictionary<string, string>(serialized.Headers)
+        {
+            ["stamps"] = JsonSerializer.Serialize(new[] { new { type = notAStamp, data = new { } } }),
+        };
+
+        var exception = Assert.Throws<InvalidOperationException>(() => serializer.Deserialize(serialized with { Headers = headers }));
+
+        Assert.Contains("is not a sendable stamp", exception.Message);
+    }
+
+    [Fact]
+    public void Deserialize_AnAbstractType_Throws()
+    {
+        var serializer = Serializer();
+        var headers = new Dictionary<string, string>
+        {
+            ["type"] = $"{typeof(BaseCommand).FullName}, {typeof(BaseCommand).Assembly.GetName().Name}",
+        };
+
+        Assert.Throws<InvalidOperationException>(() => serializer.Deserialize(new SerializedEnvelope("{}"u8.ToArray(), headers)));
+    }
+
+    [Fact]
+    public void ACustomSerializerRegisteredFirst_IsKept()
+    {
+        var services = new ServiceCollection();
+        var custom = new CustomSerializer();
+        services.AddSingleton<IMessageSerializer>(custom);
+
+        services.AddMessenger(_ => { });
+
+        Assert.Same(custom, services.BuildServiceProvider().GetRequiredService<IMessageSerializer>());
+    }
+
+    private sealed class CustomSerializer : IMessageSerializer
+    {
+        public SerializedEnvelope Serialize(Envelope envelope) => throw new NotSupportedException();
+
+        public Envelope Deserialize(SerializedEnvelope serialized) => throw new NotSupportedException();
+    }
+}
