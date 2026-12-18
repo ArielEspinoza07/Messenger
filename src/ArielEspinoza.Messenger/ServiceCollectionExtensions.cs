@@ -38,6 +38,7 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<MessageHandling>();
         services.TryAddScoped<IMessageBus, MessageBus>();
         services.TryAddSingleton<IMessageSerializer, JsonMessageSerializer>();
+        services.TryAddSingleton(TimeProvider.System);
 
         return services;
     }
