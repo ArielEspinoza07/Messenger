@@ -1,6 +1,9 @@
+using ArielEspinoza.Messenger.Abstractions;
+using ArielEspinoza.Messenger.Handling;
 using ArielEspinoza.Messenger.Routing;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ArielEspinoza.Messenger;
 
@@ -29,6 +32,10 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton(builder.Build());
         services.AddSingleton<MessageRouter>();
+        services.TryAddScoped<MessageContext>();
+        services.TryAddScoped<IMessageContext>(sp => sp.GetRequiredService<MessageContext>());
+        services.TryAddScoped<MessageHandling>();
+        services.TryAddScoped<IMessageBus, MessageBus>();
 
         return services;
     }
