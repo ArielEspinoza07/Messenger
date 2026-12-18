@@ -32,7 +32,7 @@ internal sealed class MessageRouter(MessengerConfiguration configuration)
             0 => MessageRoute.Sync,
             1 => destinations[0],
             _ => Error.Failure(
-                "Messenger.AmbiguousRoute",
+                MessengerErrorCodes.AmbiguousRoute,
                 $"'{messageType.Name}' matches routes with different destinations through "
                 + $"{string.Join(", ", mostSpecific.Select(i => $"'{i.Name}'"))}. Route '{messageType.Name}' itself to choose one."),
         };

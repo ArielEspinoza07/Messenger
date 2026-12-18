@@ -15,7 +15,7 @@ public sealed class RetryPolicyTests
         { Error.NotFound("Missing", "Missing."), false },
         { Error.Conflict("Conflict", "Conflict."), false },
         { Error.Forbidden("Forbidden", "Forbidden."), false },
-        { Error.Failure(MessengerErrors.NoHandler, "No handler."), false },
+        { Error.Failure(MessengerErrorCodes.NoHandler, "No handler."), false },
     };
 
     [Theory]

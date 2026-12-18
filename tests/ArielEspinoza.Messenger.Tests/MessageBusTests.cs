@@ -76,7 +76,7 @@ public sealed class MessageBusTests : IDisposable
 
         var result = await bus.DispatchAsync(new Unhandled(), TestContext.Current.CancellationToken);
 
-        Assert.Equal(MessengerErrors.NoHandler, result.Error.Code);
+        Assert.Equal(MessengerErrorCodes.NoHandler, result.Error.Code);
         Assert.Equal("'Unhandled' has no handler. Register one, or route the message to a queue.", result.Error.Message);
     }
 
@@ -88,7 +88,7 @@ public sealed class MessageBusTests : IDisposable
 
         var result = await bus.DispatchAsync(new Throwing(), TestContext.Current.CancellationToken);
 
-        Assert.Equal(MessengerErrors.UnhandledException, result.Error.Code);
+        Assert.Equal(MessengerErrorCodes.UnhandledException, result.Error.Code);
         Assert.Contains("System.InvalidOperationException", result.Error.Message);
         Assert.Contains("Boom.", result.Error.Message);
         var record = services.GetRequiredService<FakeLogCollector>().LatestRecord;
@@ -134,7 +134,7 @@ public sealed class MessageBusTests : IDisposable
         var result = await scope.ServiceProvider.GetRequiredService<IMessageBus>()
             .DispatchAsync(new Routed(), TestContext.Current.CancellationToken);
 
-        Assert.Equal(MessengerErrors.SendFailed, result.Error.Code);
+        Assert.Equal(MessengerErrorCodes.SendFailed, result.Error.Code);
         Assert.Equal("Sending 'Routed' to queue 'async' failed; see the logs for the cause.", result.Error.Message);
         Assert.IsType<InvalidOperationException>(provider.GetRequiredService<FakeLogCollector>().LatestRecord.Exception);
     }
@@ -157,7 +157,7 @@ public sealed class MessageBusTests : IDisposable
         var result = await scope.ServiceProvider.GetRequiredService<IMessageBus>()
             .DispatchAsync(new AuditedEvent(), TestContext.Current.CancellationToken);
 
-        Assert.Equal("Messenger.AmbiguousRoute", result.Error.Code);
+        Assert.Equal(MessengerErrorCodes.AmbiguousRoute, result.Error.Code);
     }
 
     [Fact]

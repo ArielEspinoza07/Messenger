@@ -103,7 +103,7 @@ public sealed class MessageRouterTests
         }).Resolve(typeof(AuditedEvent));
 
         Assert.True(route.IsFailure);
-        Assert.Equal("Messenger.AmbiguousRoute", route.Error.Code);
+        Assert.Equal(MessengerErrorCodes.AmbiguousRoute, route.Error.Code);
         Assert.Equal(
             "'AuditedEvent' matches routes with different destinations through 'IDomainEvent', 'IAuditable'. "
             + "Route 'AuditedEvent' itself to choose one.",

@@ -59,7 +59,7 @@ internal sealed partial class MessageBus(
         {
             LogSendFailed(ex, messageName, queue.Value);
             return Error.Failure(
-                MessengerErrors.SendFailed,
+                MessengerErrorCodes.SendFailed,
                 $"Sending '{messageName}' to queue '{queue}' failed; see the logs for the cause.");
         }
     }

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Routing;
@@ -19,6 +20,7 @@ public sealed class MessengerBuilder
     private readonly List<Type> _handleMiddleware = [];
     private readonly Dictionary<QueueName, WorkerOptions> _workers = [];
     private QueueName? _failureQueue;
+    private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
 
     internal MessengerBuilder(IServiceCollection services) => Services = services;
 
@@ -106,6 +108,22 @@ public sealed class MessengerBuilder
             throw new InvalidOperationException($"Alias '{alias}' is already used by '{owner.Name}'.");
 
         _aliases.Add(typeof(TMessage), alias);
+        return this;
+    }
+
+    /// <summary>
+    /// Configures the System.Text.Json options of the default serializer, which start from the web defaults (camelCase
+    /// names), for example to add converters for strongly typed ids or value objects in messages. Each call adds to the
+    /// previous ones.
+    /// </summary>
+    /// <param name="configure">Changes the options.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public MessengerBuilder ConfigureJson(Action<JsonSerializerOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        configure(_jsonOptions);
         return this;
     }
 
@@ -249,7 +267,16 @@ public sealed class MessengerBuilder
             new Dictionary<Type, string>(_aliases),
             [.. _dispatchMiddleware],
             [.. _handleMiddleware],
-            new Dictionary<QueueName, WorkerOptions>(_workers));
+            new Dictionary<QueueName, WorkerOptions>(_workers),
+            ReadOnlyJsonOptions());
+    }
+
+    // A copy, so the options cannot change after AddMessenger. Read-only options also cache their metadata.
+    private JsonSerializerOptions ReadOnlyJsonOptions()
+    {
+        var options = new JsonSerializerOptions(_jsonOptions);
+        options.MakeReadOnly(populateMissingResolver: true);
+        return options;
     }
 
     private bool AddHandlerInterfaces(Type handlerType)

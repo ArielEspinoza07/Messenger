@@ -11,7 +11,7 @@ using Microsoft.Extensions.Hosting;
 namespace ArielEspinoza.Messenger;
 
 /// <summary>Registers Messenger in an <see cref="IServiceCollection"/>.</summary>
-public static class ServiceCollectionExtensions
+public static class MessengerServiceCollectionExtensions
 {
     /// <summary>
     /// Adds Messenger, configured by <paramref name="configure"/>, and a hosted service for each worker. Requires
@@ -39,7 +39,7 @@ public static class ServiceCollectionExtensions
 
         var configuration = builder.Build();
         services.AddSingleton(configuration);
-        services.AddSingleton(new MessengerQueues(configuration.FailureQueue));
+        services.AddSingleton(new MessengerQueues { FailureQueue = configuration.FailureQueue });
         services.AddSingleton<MessageRouter>();
         services.TryAddScoped<MessageContext>();
         services.TryAddScoped<IMessageContext>(sp => sp.GetRequiredService<MessageContext>());

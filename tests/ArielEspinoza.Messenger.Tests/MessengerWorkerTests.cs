@@ -159,7 +159,7 @@ public sealed class MessengerWorkerTests : IAsyncDisposable
         await DispatchAsync(new OrphanJob());
         var failed = await ReceiveFailedAsync();
 
-        Assert.Equal(MessengerErrors.NoHandler, failed.Last<ErrorDetailsStamp>()?.Code);
+        Assert.Equal(MessengerErrorCodes.NoHandler, failed.Last<ErrorDetailsStamp>()?.Code);
         Assert.Null(failed.Last<RedeliveryStamp>());
     }
 
@@ -215,7 +215,7 @@ public sealed class MessengerWorkerTests : IAsyncDisposable
 
         using var provider = services.BuildServiceProvider();
 
-        Assert.Equal(new MessengerQueues(Queues.Failed), provider.GetRequiredService<MessengerQueues>());
+        Assert.Equal(new MessengerQueues { FailureQueue = Queues.Failed }, provider.GetRequiredService<MessengerQueues>());
     }
 
     public async ValueTask DisposeAsync()

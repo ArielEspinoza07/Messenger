@@ -46,7 +46,7 @@ internal sealed partial class MessageHandling(
 
         if (handlers.Count == 0)
             return Error.Failure(
-                MessengerErrors.NoHandler,
+                MessengerErrorCodes.NoHandler,
                 $"'{messageType.Name}' has no handler. Register one, or route the message to a queue.");
 
         var alreadyHandled = envelope.All<HandledStamp>().Select(s => s.HandlerName).ToHashSet();
@@ -78,7 +78,7 @@ internal sealed partial class MessageHandling(
         {
             LogHandlerException(ex, handler.Name, messageType.Name);
             return Error.Failure(
-                MessengerErrors.UnhandledException,
+                MessengerErrorCodes.UnhandledException,
                 $"Handler '{handler.Name}' threw {ex.GetType().FullName} for '{messageType.Name}': {ex.Message}");
         }
     }

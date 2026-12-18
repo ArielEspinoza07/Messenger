@@ -15,11 +15,59 @@ public sealed class JsonMessageSerializerTests
 
     public sealed record SendableMarker(string Value) : ISendableStamp;
 
+    public enum Priority { Low, High }
+
+    public sealed record PrioritizedJob(Priority Priority);
+
+    public sealed record OrderNumber(string Value);
+
+    public sealed record NumberedOrder(OrderNumber Number);
+
+    // Writes an OrderNumber as a plain string.
+    public sealed class OrderNumberConverter : System.Text.Json.Serialization.JsonConverter<OrderNumber>
+    {
+        public override OrderNumber Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            new(reader.GetString()!);
+
+        public override void Write(Utf8JsonWriter writer, OrderNumber value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value.Value);
+    }
+
     private static IMessageSerializer Serializer(Action<MessengerBuilder>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddMessenger(m => configure?.Invoke(m));
         return services.BuildServiceProvider().GetRequiredService<IMessageSerializer>();
+    }
+
+    [Fact]
+    public void ConfigureJson_AppliesConvertersBothWays()
+    {
+        var serializer = Serializer(m => m
+            .ConfigureJson(json => json.Converters.Add(new OrderNumberConverter()))
+            .ConfigureJson(json => json.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter())));
+        var message = new NumberedOrder(new OrderNumber("A-1"));
+
+        var serialized = serializer.Serialize(new Envelope(message));
+
+        Assert.Equal("""{"number":"A-1"}""", Encoding.UTF8.GetString(serialized.Body.Span));
+        Assert.Equal(message, serializer.Deserialize(serialized).Message);
+        Assert.Equal(
+            """{"priority":"High"}""",
+            Encoding.UTF8.GetString(serializer.Serialize(new Envelope(new PrioritizedJob(Priority.High))).Body.Span));
+    }
+
+    [Fact]
+    public void ConfigureJson_CannotChangeTheOptionsAfterAddMessenger()
+    {
+        JsonSerializerOptions? captured = null;
+        var serializer = Serializer(m => m.ConfigureJson(json => captured = json));
+
+        captured!.Converters.Add(new OrderNumberConverter());
+
+        Assert.Equal(
+            """{"number":{"value":"A-1"}}""",
+            Encoding.UTF8.GetString(serializer.Serialize(new Envelope(new NumberedOrder(new OrderNumber("A-1")))).Body.Span));
     }
 
     [Fact]

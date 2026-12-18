@@ -7,7 +7,7 @@ internal static class RetryPolicy
     // Retrying only helps when the failure is transient, as in HTTP: server errors, timeouts and throttling.
     public static bool IsRetryable(Result result)
     {
-        if (result.Error.Code == MessengerErrors.NoHandler)
+        if (result.Error.Code == MessengerErrorCodes.NoHandler)
             return false;
 
         var statusCode = result.Error.Type.StatusCode;

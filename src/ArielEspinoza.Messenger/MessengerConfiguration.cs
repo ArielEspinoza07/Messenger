@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Routing;
 
@@ -11,4 +13,5 @@ internal sealed record MessengerConfiguration(
     IReadOnlyDictionary<Type, string> Aliases,
     IReadOnlyList<Type> DispatchMiddleware,
     IReadOnlyList<Type> HandleMiddleware,
-    IReadOnlyDictionary<QueueName, WorkerOptions> Workers);
+    IReadOnlyDictionary<QueueName, WorkerOptions> Workers,
+    JsonSerializerOptions JsonOptions);

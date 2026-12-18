@@ -113,6 +113,9 @@ The `Result` of `DispatchAsync` depends on the route:
   are aggregated; otherwise the first error wins.
 - **Not routed and no handler**: a `Messenger.NoHandler` error, as it is almost always a missing configuration.
 
+The codes of the errors Messenger itself returns are constants of `MessengerErrorCodes`: `NoHandler`,
+`UnhandledException`, `SendFailed` and `AmbiguousRoute`.
+
 ---
 
 ## Routing
@@ -136,6 +139,19 @@ nobody can read. Give messages that wait long in a queue, or cross applications,
 
 ```csharp
 messenger.Message<OrderPlaced>("orders.placed");
+```
+
+### JSON options
+
+Queued messages are serialized with System.Text.Json, starting from the web defaults (camelCase names). Add
+converters for the types your messages carry, such as strongly typed ids or value objects:
+
+```csharp
+messenger.ConfigureJson(json =>
+{
+    json.Converters.Add(new OrderIdJsonConverter());
+    json.Converters.Add(new JsonStringEnumConverter());
+});
 ```
 
 ### Stamps
@@ -169,7 +185,8 @@ What is retried follows HTTP semantics through `ErrorType.StatusCode`:
 | `Messenger.NoHandler` | No |
 
 Your own `ErrorType`s fall into the rule by their status code. A retry runs only the handlers that failed: those that
-succeeded are recorded in the message and skipped.
+succeeded are recorded in the message, by their full type name, and skipped. Renaming a handler while retries are
+pending runs it again.
 
 After the last retry, the message goes to the failure queue with the error in an `ErrorDetailsStamp`. Without a
 failure queue, it is dropped and logged as an error.

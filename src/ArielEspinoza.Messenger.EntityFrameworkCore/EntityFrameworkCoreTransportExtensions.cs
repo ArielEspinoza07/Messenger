@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace ArielEspinoza.Messenger.EntityFrameworkCore;
 
 /// <summary>Registers the Entity Framework Core transport.</summary>
-public static class MessengerBuilderExtensions
+public static class EntityFrameworkCoreTransportExtensions
 {
     /// <summary>
     /// Adds queues stored in the messages table of <typeparamref name="TContext"/>. Dispatching a routed message adds

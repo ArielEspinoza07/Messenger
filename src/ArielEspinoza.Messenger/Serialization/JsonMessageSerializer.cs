@@ -12,7 +12,7 @@ internal sealed class JsonMessageSerializer(MessengerConfiguration configuration
     public const string ContentTypeHeader = "content-type";
     public const string ContentType = "application/json";
 
-    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+    private readonly JsonSerializerOptions _options = configuration.JsonOptions;
 
     private readonly Dictionary<string, Type> _typesByAlias = configuration.Aliases.ToDictionary(a => a.Value, a => a.Key);
 
@@ -28,12 +28,12 @@ internal sealed class JsonMessageSerializer(MessengerConfiguration configuration
         };
 
         var stamps = envelope.All<ISendableStamp>()
-            .Select(s => new SerializedStamp(TypeName(s.GetType()), JsonSerializer.SerializeToElement(s, s.GetType(), Options)))
+            .Select(s => new SerializedStamp(TypeName(s.GetType()), JsonSerializer.SerializeToElement(s, s.GetType(), _options)))
             .ToList();
         if (stamps.Count > 0)
-            headers[StampsHeader] = JsonSerializer.Serialize(stamps, Options);
+            headers[StampsHeader] = JsonSerializer.Serialize(stamps, _options);
 
-        return new SerializedEnvelope(JsonSerializer.SerializeToUtf8Bytes(envelope.Message, messageType, Options), headers);
+        return new SerializedEnvelope(JsonSerializer.SerializeToUtf8Bytes(envelope.Message, messageType, _options), headers);
     }
 
     public Envelope Deserialize(SerializedEnvelope serialized)
@@ -47,7 +47,7 @@ internal sealed class JsonMessageSerializer(MessengerConfiguration configuration
         if (!messageType.IsClass || messageType.IsAbstract)
             throw new InvalidOperationException($"Message type '{typeName}' is not a concrete class.");
 
-        var message = JsonSerializer.Deserialize(serialized.Body.Span, messageType, Options)
+        var message = JsonSerializer.Deserialize(serialized.Body.Span, messageType, _options)
             ?? throw new InvalidOperationException($"The body of '{typeName}' is null.");
 
         var stamps = serialized.Headers.TryGetValue(StampsHeader, out var stampsJson)
@@ -66,9 +66,9 @@ internal sealed class JsonMessageSerializer(MessengerConfiguration configuration
             $"Type '{typeName}' was not found. If the class was renamed or moved, register an alias with Message<T>(alias).");
 
     // Only sendable stamps are rebuilt, so the header cannot make the worker create arbitrary types.
-    private static List<IStamp> DeserializeStamps(string json)
+    private List<IStamp> DeserializeStamps(string json)
     {
-        var serializedStamps = JsonSerializer.Deserialize<List<SerializedStamp>>(json, Options) ?? [];
+        var serializedStamps = JsonSerializer.Deserialize<List<SerializedStamp>>(json, _options) ?? [];
 
         return serializedStamps.Select(s =>
         {
@@ -76,7 +76,7 @@ internal sealed class JsonMessageSerializer(MessengerConfiguration configuration
             if (!typeof(ISendableStamp).IsAssignableFrom(stampType))
                 throw new InvalidOperationException($"Type '{s.Type}' is not a sendable stamp.");
 
-            return (IStamp)(s.Data.Deserialize(stampType, Options)
+            return (IStamp)(s.Data.Deserialize(stampType, _options)
                 ?? throw new InvalidOperationException($"Stamp '{s.Type}' is null."));
         }).ToList();
     }
