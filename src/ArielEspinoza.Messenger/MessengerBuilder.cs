@@ -17,6 +17,7 @@ public sealed class MessengerBuilder
     private readonly Dictionary<Type, string> _aliases = [];
     private readonly List<Type> _dispatchMiddleware = [];
     private readonly List<Type> _handleMiddleware = [];
+    private readonly Dictionary<QueueName, WorkerOptions> _workers = [];
     private QueueName? _failureQueue;
 
     internal MessengerBuilder(IServiceCollection services) => Services = services;
@@ -169,6 +170,33 @@ public sealed class MessengerBuilder
         where TMiddleware : class, IMessageMiddleware
         => AddMiddleware<TMiddleware>(_handleMiddleware, "handle");
 
+    /// <summary>
+    /// Adds a worker that consumes <paramref name="queue"/> in the background, in this process: a web application or a
+    /// separate worker service.
+    /// </summary>
+    /// <param name="queue">A queue registered on a transport that can receive.</param>
+    /// <param name="configure">Sets concurrency and retries; the defaults apply without it.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="queue"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The options set a maximum delay shorter than the initial delay.</exception>
+    /// <exception cref="InvalidOperationException">The queue already has a worker.</exception>
+    public MessengerBuilder AddWorker(QueueName queue, Action<WorkerOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        if (_workers.ContainsKey(queue))
+            throw new InvalidOperationException($"Queue '{queue}' already has a worker.");
+
+        var options = new WorkerOptions();
+        configure?.Invoke(options);
+        if (options.MaxDelay < options.InitialDelay)
+            throw new ArgumentException(
+                $"The maximum delay ({options.MaxDelay}) of the worker of '{queue}' is shorter than its initial delay ({options.InitialDelay}).",
+                nameof(configure));
+
+        _workers.Add(queue, options);
+        return this;
+    }
+
     internal MessengerBuilder AddRoute(Type messageType, MessageRoute route)
     {
         if (!_routes.TryAdd(messageType, route))
@@ -193,6 +221,20 @@ public sealed class MessengerBuilder
         if (_failureQueue is not null && !_transports.ContainsKey(_failureQueue))
             throw new InvalidOperationException(Unregistered("The failure queue", _failureQueue));
 
+        foreach (var queue in _workers.Keys)
+        {
+            if (!_transports.TryGetValue(queue, out var transportType))
+                throw new InvalidOperationException(Unregistered("The worker", queue));
+
+            if (!typeof(IMessageReceiver).IsAssignableFrom(transportType))
+                throw new InvalidOperationException(
+                    $"The worker of queue '{queue}' needs a transport that receives, but '{transportType.Name}' only sends.");
+
+            if (queue == _failureQueue)
+                throw new InvalidOperationException(
+                    $"Queue '{queue}' is the failure queue; a worker on it would send its failures back to it forever.");
+        }
+
         foreach (var transportType in _transports.Values.Distinct())
         {
             if (!Services.Any(d => !d.IsKeyedService && d.ServiceType == transportType))
@@ -206,7 +248,8 @@ public sealed class MessengerBuilder
             _failureQueue,
             new Dictionary<Type, string>(_aliases),
             [.. _dispatchMiddleware],
-            [.. _handleMiddleware]);
+            [.. _handleMiddleware],
+            new Dictionary<QueueName, WorkerOptions>(_workers));
     }
 
     private bool AddHandlerInterfaces(Type handlerType)

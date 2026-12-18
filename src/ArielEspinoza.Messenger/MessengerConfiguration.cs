@@ -10,4 +10,5 @@ internal sealed record MessengerConfiguration(
     QueueName? FailureQueue,
     IReadOnlyDictionary<Type, string> Aliases,
     IReadOnlyList<Type> DispatchMiddleware,
-    IReadOnlyList<Type> HandleMiddleware);
+    IReadOnlyList<Type> HandleMiddleware,
+    IReadOnlyDictionary<QueueName, WorkerOptions> Workers);
