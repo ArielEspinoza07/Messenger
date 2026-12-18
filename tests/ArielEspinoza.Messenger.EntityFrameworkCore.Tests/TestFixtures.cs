@@ -84,3 +84,19 @@ public sealed class FlakyHandler(Probe probe) : IMessageHandler<FlakyJob>
         return Task.FromResult(first ? Result.Failure(Error.Failure("Flaky.Down", "Down.")) : Result.Success());
     }
 }
+public sealed record PaymentJob(string Number);
+
+// Fails with a non-retryable error while the gateway is down, then succeeds.
+public sealed class Gateway
+{
+    public bool Down { get; set; } = true;
+}
+
+public sealed class PaymentJobHandler(Probe probe, Gateway gateway) : IMessageHandler<PaymentJob>
+{
+    public Task<Result> HandleAsync(PaymentJob message, CancellationToken ct)
+    {
+        probe.Add($"Payment:{message.Number}:{(gateway.Down ? "failed" : "ok")}");
+        return Task.FromResult(gateway.Down ? Result.Failure(Error.Conflict("Payments.Declined", "Declined.")) : Result.Success());
+    }
+}

@@ -131,7 +131,7 @@ public sealed class JsonMessageSerializerTests
             new RedeliveryStamp(2),
             new SendableMarker("custom"),
             new HandledStamp("Second"),
-            new ErrorDetailsStamp("Code", "Description"));
+            new ErrorDetailsStamp("Code", "Description", new QueueName("async"), new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(-6))));
 
         var rebuilt = serializer.Deserialize(serializer.Serialize(envelope));
 
@@ -141,7 +141,7 @@ public sealed class JsonMessageSerializerTests
                 new RedeliveryStamp(2),
                 new SendableMarker("custom"),
                 new HandledStamp("Second"),
-                new ErrorDetailsStamp("Code", "Description"),
+                new ErrorDetailsStamp("Code", "Description", new QueueName("async"), new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(-6))),
             ],
             rebuilt.Stamps);
     }

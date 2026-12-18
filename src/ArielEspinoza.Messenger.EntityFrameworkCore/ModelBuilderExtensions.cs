@@ -5,6 +5,9 @@ namespace ArielEspinoza.Messenger.EntityFrameworkCore;
 /// <summary>Adds the Messenger messages table to an Entity Framework Core model.</summary>
 public static class ModelBuilderExtensions
 {
+    internal const int MaxMessageTypeLength = 500;
+    internal const int MaxErrorCodeLength = 200;
+
     /// <summary>
     /// Maps the table that holds the queued messages. Call it from <c>OnModelCreating</c> of the application's
     /// <see cref="DbContext"/>, then add a migration: Messenger never creates tables itself.
@@ -29,9 +32,13 @@ public static class ModelBuilderExtensions
             message.HasKey(m => m.Id);
             message.Property(m => m.Id).ValueGeneratedOnAdd();
             message.Property(m => m.QueueName).HasMaxLength(80).IsRequired();
+            message.Property(m => m.MessageType).HasMaxLength(MaxMessageTypeLength).IsRequired();
+            message.Property(m => m.ErrorCode).HasMaxLength(MaxErrorCodeLength);
             message.Property(m => m.Body).IsRequired();
             message.Property(m => m.Headers).IsRequired();
             message.HasIndex(m => new { m.QueueName, m.AvailableAt, m.Id });
+            message.HasIndex(m => new { m.QueueName, m.MessageType });
+            message.HasIndex(m => new { m.QueueName, m.ErrorCode });
         });
 
         return modelBuilder;

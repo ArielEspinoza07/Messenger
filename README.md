@@ -113,8 +113,8 @@ The `Result` of `DispatchAsync` depends on the route:
   are aggregated; otherwise the first error wins.
 - **Not routed and no handler**: a `Messenger.NoHandler` error, as it is almost always a missing configuration.
 
-The codes of the errors Messenger itself returns are constants of `MessengerErrorCodes`: `NoHandler`,
-`UnhandledException`, `SendFailed` and `AmbiguousRoute`.
+The codes of the errors Messenger itself returns are constants of `MessengerErrorCodes`, such as `NoHandler`,
+`UnhandledException`, `SendFailed` and `AmbiguousRoute`, and those of the failed-message services below.
 
 ---
 
@@ -207,6 +207,61 @@ idempotent.
 
 ---
 
+## Failed messages
+
+Three services review and reprocess the failure queue, one per kind of consumer:
+
+| Service | For | Methods |
+|---|---|---|
+| `IFailedMessageReader` | Dashboards, health checks, alerts | `CountAsync`, `ListAsync` (most recent first), `FindAsync` |
+| `IFailedMessageRetrier` | Operators, scheduled jobs | `RetryAsync`, `RetryAllAsync` |
+| `IFailedMessageDiscarder` | Operators | `DiscardAsync`, `DiscardAllAsync` |
+
+A `FailedMessage` carries the message, the error code and description, the queue it failed in, when it failed and how
+many retries it had. A `FailedMessageFilter` selects messages by type (alias or type name) and error code.
+
+**Retrying** sends the message back to the queue it failed in, with its retries starting over; handlers that finished
+before the failure do not run again. Each message is reserved first, so two operators, or a double click, never send it
+twice: the second gets a `FailedMessageInUse` conflict. A message that cannot be deserialized, or whose queue is no
+longer registered, cannot be retried; discard it, or fix its type (with an alias, for example) and retry it.
+
+Every method returns a `Result`, ready to become an HTTP response. Expose them in your own admin, with your own
+authorization:
+
+```csharp
+var failed = app.MapGroup("/admin/failed-messages").RequireAuthorization("admin");
+
+failed.MapGet("/", async (int? skip, int? take, string? errorCode, IFailedMessageReader reader, CancellationToken ct) =>
+    (await reader.ListAsync(skip ?? 0, take ?? 50, new FailedMessageFilter { ErrorCode = errorCode }, ct)).ToHttpResult());
+
+failed.MapPost("/{id}/retry", async (string id, IFailedMessageRetrier retrier, CancellationToken ct) =>
+    (await retrier.RetryAsync(id, ct)).ToHttpResult());
+
+failed.MapDelete("/{id}", async (string id, IFailedMessageDiscarder discarder, CancellationToken ct) =>
+    (await discarder.DiscardAsync(id, ct)).ToHttpResult());
+```
+
+(`ToHttpResult` stands for your own mapping from `Result` to `IResult`.)
+
+A scheduled job can retry transient errors on its own; it only needs the retrier:
+
+```csharp
+public sealed class RetryGatewayTimeouts(IFailedMessageRetrier retrier)
+{
+    public Task<Result<int>> RunAsync(CancellationToken ct) =>
+        retrier.RetryAllAsync(new FailedMessageFilter { ErrorCode = "Payments.GatewayTimeout" }, ct);
+}
+```
+
+`RetryAllAsync` and `DiscardAllAsync` work in batches until no selected message is left. What they cannot retry stays
+in the failure queue and is logged; what they did before a cancellation stays done.
+
+The services need a failure queue whose transport can browse it (`IQueueBrowser`), as the EF Core transport does; the
+in-memory transport and message brokers cannot. Resolving them otherwise throws an `InvalidOperationException` that
+says why.
+
+---
+
 ## Entity Framework Core: the outbox
 
 The EF Core transport stores queued messages in a table of your `DbContext`. Dispatching a routed message adds a row
@@ -231,7 +286,8 @@ dotnet ef migrations add AddMessengerMessages
 
 Every queue of the transport shares the table. Workers poll it, reserve each message with a conditional update
 (no provider-specific locking: it works the same on SQL Server, PostgreSQL, MySQL and SQLite) and delete it once
-handled.
+handled. The `MessageType` and `ErrorCode` columns (the latter set only on failed messages) make the failure queue easy
+to filter and to read with plain SQL.
 
 ```csharp
 messenger.AddEntityFrameworkCoreTransport<AppDbContext>([AppQueues.Async, AppQueues.Failed], transport =>
@@ -246,8 +302,8 @@ Keep `LockDuration` longer than your slowest handler: when a reservation expires
 message. The reservation also brings back the messages of a worker that crashed.
 
 A message that cannot be deserialized (a renamed class without an alias, for example) is logged and moved, as it is,
-to the failure queue. Without a failure queue, it stays in its queue and is never delivered again, so you can inspect
-it.
+to the failure queue, with the error code `Messenger.NotDeserializable`. Without a failure queue, it stays in its queue
+and is never delivered again, so you can inspect it.
 
 ---
 
@@ -313,6 +369,8 @@ Reference `ArielEspinoza.Messenger` and implement the contracts of `ArielEspinoz
   then, the transport must deliver it again if the worker stops. A transport that only sends skips it.
 - `IMessageSerializer` turns an `Envelope` into a body and headers. Stamps travel only when they implement
   `ISendableStamp`. Delayed sends (`DelayStamp`) must be supported, as retries use them.
+- `IQueueBrowser`, optional, lets the failed-message services count, list, find, reserve and delete messages in the
+  failure queue. Implement it when your technology can browse a queue.
 - `MessengerQueues` gives the failure queue, to set aside what cannot be deserialized.
 
 Register it with an extension method on `MessengerBuilder`:

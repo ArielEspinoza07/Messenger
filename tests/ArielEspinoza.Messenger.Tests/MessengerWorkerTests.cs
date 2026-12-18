@@ -115,7 +115,7 @@ public sealed class MessengerWorkerTests : IAsyncDisposable
 
         Assert.Equal(["Invalid"], _probe.Entries);
         Assert.IsType<InvalidJob>(failed.Message);
-        Assert.Equal(new ErrorDetailsStamp("Job.Invalid", "The job is invalid."), failed.Last<ErrorDetailsStamp>());
+        Assert.Equal(new ErrorDetailsStamp("Job.Invalid", "The job is invalid.", Queues.Async, _time.GetUtcNow()), failed.Last<ErrorDetailsStamp>());
         Assert.Null(failed.Last<RedeliveryStamp>());
     }
 
@@ -135,7 +135,8 @@ public sealed class MessengerWorkerTests : IAsyncDisposable
 
         Assert.Equal(["Failing", "Failing", "Failing"], _probe.Entries);
         Assert.Equal(new RedeliveryStamp(2), failed.Last<RedeliveryStamp>());
-        Assert.Equal(new ErrorDetailsStamp("Job.Down", "Still down."), failed.Last<ErrorDetailsStamp>());
+        var error = failed.Last<ErrorDetailsStamp>();
+        Assert.Equal(("Job.Down", "Still down.", Queues.Async), (error?.Code, error?.Description, error?.Queue));
     }
 
     [Fact]

@@ -45,6 +45,10 @@ public static class MessengerServiceCollectionExtensions
         services.TryAddScoped<IMessageContext>(sp => sp.GetRequiredService<MessageContext>());
         services.TryAddScoped<MessageHandling>();
         services.TryAddScoped<IMessageBus, MessageBus>();
+        services.TryAddScoped<FailedMessages.FailedMessages>();
+        services.TryAddScoped<IFailedMessageReader>(sp => sp.GetRequiredService<FailedMessages.FailedMessages>());
+        services.TryAddScoped<IFailedMessageRetrier>(sp => sp.GetRequiredService<FailedMessages.FailedMessages>());
+        services.TryAddScoped<IFailedMessageDiscarder>(sp => sp.GetRequiredService<FailedMessages.FailedMessages>());
         services.TryAddSingleton<IMessageSerializer, JsonMessageSerializer>();
         services.TryAddSingleton(TimeProvider.System);
 

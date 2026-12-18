@@ -136,7 +136,7 @@ internal sealed partial class MessengerWorker(
         }
 
         LogSentToFailureQueue(messageName, queue.Value, failureQueue.Value, error.Code, error.Message);
-        await SendAsync(services, failureQueue, next.Without<ErrorDetailsStamp>().With(new ErrorDetailsStamp(error.Code, error.Message)), ct);
+        await SendAsync(services, failureQueue, next.Without<ErrorDetailsStamp>().With(new ErrorDetailsStamp(error.Code, error.Message, queue, time.GetUtcNow())), ct);
     }
 
     private async Task SendAsync(IServiceProvider services, QueueName destination, Envelope envelope, CancellationToken ct)

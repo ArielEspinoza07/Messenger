@@ -203,6 +203,7 @@ public sealed class EntityFrameworkCoreTransportTests : IAsyncDisposable
         Assert.Equal(new OrderPlaced("A-2"), received.Envelope.Message);
         var setAside = (await RowsAsync())[0];
         Assert.Equal("failed", setAside.QueueName);
+        Assert.Equal(MessengerErrorCodes.NotDeserializable, setAside.ErrorCode);
         Assert.Null(setAside.LockedUntil);
         Assert.Contains(
             provider.GetRequiredService<FakeLogCollector>().GetSnapshot(),

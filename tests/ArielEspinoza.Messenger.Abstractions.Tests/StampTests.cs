@@ -2,6 +2,8 @@ namespace ArielEspinoza.Messenger.Abstractions.Tests;
 
 public sealed class StampTests
 {
+    private static readonly QueueName Queue = new("async");
+
     [Fact]
     public void DelayStamp_AcceptsZeroAndPositiveDelays()
     {
@@ -31,19 +33,23 @@ public sealed class StampTests
     }
 
     [Fact]
-    public void ErrorDetailsStamp_KeepsCodeAndDescription()
+    public void ErrorDetailsStamp_KeepsTheErrorAndWhereAndWhenItFailed()
     {
-        var stamp = new ErrorDetailsStamp("Orders.NotFound", "The order does not exist.");
+        var failedAt = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var stamp = new ErrorDetailsStamp("Orders.NotFound", "The order does not exist.", new QueueName("async"), failedAt);
 
         Assert.Equal("Orders.NotFound", stamp.Code);
         Assert.Equal("The order does not exist.", stamp.Description);
+        Assert.Equal(new QueueName("async"), stamp.Queue);
+        Assert.Equal(failedAt, stamp.FailedAt);
     }
 
     [Fact]
     public void ErrorDetailsStamp_ValidatesItsArguments()
     {
-        Assert.Throws<ArgumentException>(() => new ErrorDetailsStamp(" ", "description"));
-        Assert.Throws<ArgumentNullException>(() => new ErrorDetailsStamp("code", null!));
+        Assert.Throws<ArgumentException>(() => new ErrorDetailsStamp(" ", "description", Queue, default));
+        Assert.Throws<ArgumentNullException>(() => new ErrorDetailsStamp("code", null!, Queue, default));
+        Assert.Throws<ArgumentNullException>(() => new ErrorDetailsStamp("code", "description", null!, default));
     }
 
     [Fact]
@@ -58,7 +64,7 @@ public sealed class StampTests
     {
         Assert.IsAssignableFrom<ISendableStamp>(new RedeliveryStamp(1));
         Assert.IsAssignableFrom<ISendableStamp>(new HandledStamp("Handler"));
-        Assert.IsAssignableFrom<ISendableStamp>(new ErrorDetailsStamp("code", "description"));
+        Assert.IsAssignableFrom<ISendableStamp>(new ErrorDetailsStamp("code", "description", Queue, default));
         Assert.IsNotAssignableFrom<ISendableStamp>(new DelayStamp(TimeSpan.Zero));
         Assert.IsNotAssignableFrom<ISendableStamp>(new ReceivedStamp(new QueueName("async")));
     }
