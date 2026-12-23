@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 namespace ArielEspinoza.Messenger.EntityFrameworkCore;
 
 /// <summary>Adds the Messenger messages table to an Entity Framework Core model.</summary>
-public static class ModelBuilderExtensions
+public static class MessengerModelBuilderExtensions
 {
     internal const int MaxMessageTypeLength = 500;
     internal const int MaxErrorCodeLength = 200;

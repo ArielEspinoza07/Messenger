@@ -40,9 +40,9 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
 
         var serialized = serializer.Serialize(envelope);
         var messageType = serialized.Headers.TryGetValue(TypeHeader, out var type) ? type : envelope.Message.GetType().Name;
-        if (messageType.Length > ModelBuilderExtensions.MaxMessageTypeLength)
+        if (messageType.Length > MessengerModelBuilderExtensions.MaxMessageTypeLength)
             throw new InvalidOperationException(
-                $"The type name of '{envelope.Message.GetType().Name}' is longer than {ModelBuilderExtensions.MaxMessageTypeLength} "
+                $"The type name of '{envelope.Message.GetType().Name}' is longer than {MessengerModelBuilderExtensions.MaxMessageTypeLength} "
                 + "characters; give the message a shorter alias with Message<T>(alias).");
 
         var now = Now;
@@ -52,7 +52,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
             Body = serialized.Body.ToArray(),
             MessageType = messageType,
             Headers = JsonSerializer.Serialize(serialized.Headers),
-            ErrorCode = Truncate(envelope.Last<ErrorDetailsStamp>()?.Code, ModelBuilderExtensions.MaxErrorCodeLength),
+            ErrorCode = Truncate(envelope.Last<ErrorDetailsStamp>()?.Code, MessengerModelBuilderExtensions.MaxErrorCodeLength),
             CreatedAt = now,
             AvailableAt = now + (envelope.Last<DelayStamp>()?.Delay ?? TimeSpan.Zero),
         });
