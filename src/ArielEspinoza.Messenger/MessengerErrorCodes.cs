@@ -38,4 +38,10 @@ public static class MessengerErrorCodes
 
     /// <summary>The message is in the failure queue without error details, so the cause is unknown.</summary>
     public const string UnknownFailure = "Messenger.UnknownFailure";
+
+    /// <summary>
+    /// Another message with the same lock key is being handled, for a message declared with <c>WithoutOverlapping</c>.
+    /// The worker delays or discards such a message instead of failing it.
+    /// </summary>
+    public const string Overlapping = "Messenger.Overlapping";
 }
