@@ -128,6 +128,9 @@ public sealed class MessengerSchedulerTests : IAsyncDisposable
         var scheduler = Assert.Single(provider.GetServices<IHostedService>());
         await scheduler.StartAsync(Ct);
         _schedulers.Add(scheduler);
+
+        // Lets the scheduler read the clock and its state before the test moves the clock.
+        await Task.Delay(50, Ct);
     }
 
     private static Action<MessengerBuilder> Hourly(Action<ScheduleEntryBuilder>? configure = null) =>
