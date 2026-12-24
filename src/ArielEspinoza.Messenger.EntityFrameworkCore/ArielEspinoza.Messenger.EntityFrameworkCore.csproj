@@ -13,4 +13,8 @@
     <ProjectReference Include="..\ArielEspinoza.Messenger\ArielEspinoza.Messenger.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).IntegrationTests" />
+  </ItemGroup>
+
 </Project>

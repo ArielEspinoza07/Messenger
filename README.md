@@ -370,6 +370,10 @@ The EF Core transport stores queued messages in a table of your `DbContext`. Dis
 to the `DbContext` of the request, without saving it: your `SaveChangesAsync` saves it with your changes, in the same
 transaction. If the save fails, no message exists; **if you never call `SaveChangesAsync`, nothing is sent.**
 
+It works with any relational provider: messages are reserved with a conditional update, without provider-specific
+SQL. The transport and the schedule store are tested on SQLite, PostgreSQL and SQL Server, including readers competing
+for the same messages.
+
 Map the table in your model, then add a migration as for any other table; Messenger never creates tables:
 
 ```csharp

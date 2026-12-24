@@ -47,4 +47,26 @@ jobs:
         run: dotnet build --configuration Release --no-restore
 
       - name: Run tests
-        run: dotnet test --configuration Release --no-build
+        run: dotnet test --configuration Release --no-build -- --filter-not-trait "Category=Integration"
+
+  # Runs the Entity Framework Core transport and schedule store against PostgreSQL and SQL Server in Docker containers.
+  integration:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Run integration tests
+        run: dotnet test --project tests/ArielEspinoza.Messenger.EntityFrameworkCore.IntegrationTests --configuration Release --no-build
