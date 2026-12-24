@@ -11,7 +11,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 {
     public DbSet<Order> Orders => Set<Order>();
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.AddMessengerMessages();
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.AddMessengerMessages().AddMessengerSchedules();
 }
 
 public sealed class Order

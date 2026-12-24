@@ -2,11 +2,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ArielEspinoza.Messenger.EntityFrameworkCore;
 
-/// <summary>Adds the Messenger messages table to an Entity Framework Core model.</summary>
+/// <summary>Adds the Messenger tables to an Entity Framework Core model.</summary>
 public static class MessengerModelBuilderExtensions
 {
     internal const int MaxMessageTypeLength = 500;
     internal const int MaxErrorCodeLength = 200;
+    internal const int MaxScheduleNameLength = 200;
 
     /// <summary>
     /// Maps the table that holds the queued messages. Call it from <c>OnModelCreating</c> of the application's
@@ -39,6 +40,35 @@ public static class MessengerModelBuilderExtensions
             message.HasIndex(m => new { m.QueueName, m.AvailableAt, m.Id });
             message.HasIndex(m => new { m.QueueName, m.MessageType });
             message.HasIndex(m => new { m.QueueName, m.ErrorCode });
+        });
+
+        return modelBuilder;
+    }
+
+    /// <summary>
+    /// Maps the table that holds the last run of each schedule entry, used by <c>AddEntityFrameworkCoreScheduleStore</c>.
+    /// Call it from <c>OnModelCreating</c> of the application's <see cref="DbContext"/>, then add a migration: Messenger
+    /// never creates tables itself.
+    /// </summary>
+    /// <param name="modelBuilder">The model builder.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="schema">The schema, or <see langword="null"/> for the default one.</param>
+    /// <returns>The same <paramref name="modelBuilder"/>, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="tableName"/> is empty.</exception>
+    public static ModelBuilder AddMessengerSchedules(
+        this ModelBuilder modelBuilder,
+        string tableName = "messenger_schedules",
+        string? schema = null)
+    {
+        ArgumentNullException.ThrowIfNull(modelBuilder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        modelBuilder.Entity<MessengerSchedule>(schedule =>
+        {
+            schedule.ToTable(tableName, schema);
+            schedule.HasKey(s => s.Name);
+            schedule.Property(s => s.Name).HasMaxLength(MaxScheduleNameLength);
         });
 
         return modelBuilder;
