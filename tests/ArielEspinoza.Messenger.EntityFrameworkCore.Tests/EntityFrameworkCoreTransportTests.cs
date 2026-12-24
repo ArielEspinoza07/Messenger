@@ -267,6 +267,20 @@ public sealed class EntityFrameworkCoreTransportTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheTransport_ResolvesInAScope_WithoutHoldingTheApplicationsDbContextBeyondIt()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<AppDbContext>(o => o.UseSqlite($"Data Source={_databasePath}"));
+        services.AddMessenger(m => m.AddEntityFrameworkCoreTransport<AppDbContext>(Queues.Async));
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+        await using var scope = provider.CreateAsyncScope();
+
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<EntityFrameworkCoreTransport<AppDbContext>>());
+    }
+
+    [Fact]
     public void Options_RejectInvalidValues()
     {
         var options = new EntityFrameworkCoreTransportOptions();

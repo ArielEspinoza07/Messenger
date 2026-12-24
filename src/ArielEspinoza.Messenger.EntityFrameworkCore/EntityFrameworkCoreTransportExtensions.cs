@@ -60,6 +60,9 @@ public static class EntityFrameworkCoreTransportExtensions
         messenger.AddTransport<EntityFrameworkCoreTransport<TContext>>(queues);
         messenger.Services.AddSingleton(new TransportSettings<TContext>(options));
         messenger.Services.TryAddSingleton<MessengerMessageSerializer>();
+        messenger.Services.TryAddScoped<EntityFrameworkCoreSender<TContext>>();
+        messenger.Services.TryAddSingleton<EntityFrameworkCoreReceiver<TContext>>();
+        messenger.Services.TryAddSingleton<EntityFrameworkCoreQueueBrowser<TContext>>();
         messenger.Services.TryAddScoped<EntityFrameworkCoreTransport<TContext>>();
 
         return messenger;

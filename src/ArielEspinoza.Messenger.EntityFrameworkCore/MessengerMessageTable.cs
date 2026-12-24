@@ -1,6 +1,7 @@
 using ArielEspinoza.Messenger.Abstractions;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ArielEspinoza.Messenger.EntityFrameworkCore;
 
@@ -8,6 +9,10 @@ namespace ArielEspinoza.Messenger.EntityFrameworkCore;
 // provider: only one reader wins it, until its reservation expires.
 internal sealed class MessengerMessageTable(DbSet<MessengerMessage> messages)
 {
+    public static MessengerMessageTable Of<TContext>(IServiceProvider services)
+        where TContext : DbContext
+        => new(services.GetRequiredService<TContext>().Set<MessengerMessage>());
+
     public IQueryable<MessengerMessage> InQueue(QueueName queue, FailedMessageFilter? filter = null)
     {
         var query = messages.AsNoTracking().Where(m => m.QueueName == queue.Value);
