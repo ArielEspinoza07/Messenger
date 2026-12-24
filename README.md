@@ -6,8 +6,8 @@
 [![License](https://img.shields.io/github/license/ArielEspinoza07/Messenger)](https://github.com/ArielEspinoza07/Messenger/blob/main/LICENSE)
 
 A transport-agnostic message bus for .NET, integrated with `ArielEspinoza.Results`. A message is handled at once, or
-sent to a queue and handled later by a worker, depending on routing. Retries, a failure queue and an outbox on
-Entity Framework Core come out of the box. Inspired by Symfony Messenger, adapted to C# types.
+sent to a queue and handled later by a worker, depending on routing. Retries, a failure queue, scheduled messages and
+an outbox on Entity Framework Core come out of the box. Inspired by Symfony Messenger, adapted to C# types.
 
 Messenger delivers messages; it returns no business response. For request/response, use `ArielEspinoza.Cqrs`.
 
@@ -15,9 +15,9 @@ Messenger delivers messages; it returns no business response. For request/respon
 
 | Package | Contents |
 |---|---|
-| `ArielEspinoza.Messenger` | The bus, routing, handlers, middleware, the worker with retries and a failure queue, the JSON serializer and an in-memory transport |
-| `ArielEspinoza.Messenger.EntityFrameworkCore` | Queues in a table of your `DbContext`: an outbox, saved with your changes |
-| `ArielEspinoza.Messenger.Abstractions` | The contracts, to write your own transport, serializer or middleware |
+| `ArielEspinoza.Messenger` | The bus, routing, handlers, middleware, the worker with retries and a failure queue, the scheduler, the JSON serializer and an in-memory transport |
+| `ArielEspinoza.Messenger.EntityFrameworkCore` | Queues in a table of your `DbContext`: an outbox, saved with your changes; and the schedule state |
+| `ArielEspinoza.Messenger.Abstractions` | The contracts, to write your own transport, serializer, middleware or schedule store |
 
 ```bash
 dotnet add package ArielEspinoza.Messenger
@@ -243,13 +243,18 @@ failed.MapDelete("/{id}", async (string id, IFailedMessageDiscarder discarder, C
 
 (`ToHttpResult` stands for your own mapping from `Result` to `IResult`.)
 
-A scheduled job can retry transient errors on its own; it only needs the retrier:
+A [scheduled message](#scheduled-messages) can retry transient errors on its own; its handler only needs the retrier:
 
 ```csharp
-public sealed class RetryGatewayTimeouts(IFailedMessageRetrier retrier)
+public sealed record RetryGatewayTimeouts;
+
+public sealed class RetryGatewayTimeoutsHandler(IFailedMessageRetrier retrier) : IMessageHandler<RetryGatewayTimeouts>
 {
-    public Task<Result<int>> RunAsync(CancellationToken ct) =>
-        retrier.RetryAllAsync(new FailedMessageFilter { ErrorCode = "Payments.GatewayTimeout" }, ct);
+    public async Task<Result> HandleAsync(RetryGatewayTimeouts message, CancellationToken ct)
+    {
+        var retried = await retrier.RetryAllAsync(new FailedMessageFilter { ErrorCode = "Payments.GatewayTimeout" }, ct);
+        return retried.IsSuccess ? Result.Success() : retried.Error;
+    }
 }
 ```
 
@@ -259,6 +264,99 @@ in the failure queue and is logged; what they did before a cancellation stays do
 The services need a failure queue whose transport can browse it (`IQueueBrowser`), as the EF Core transport does; the
 in-memory transport and message brokers cannot. Resolving them otherwise throws an `InvalidOperationException` that
 says why.
+
+---
+
+## Scheduled messages
+
+`Schedule(...)` sends messages on a calendar, in the spirit of Laravel's scheduler, from inside your application: no
+system cron and no extra process. Each call adds entries, so every module can schedule its own.
+
+```csharp
+messenger.Schedule(schedule =>
+{
+    schedule.UseTimeZone(TimeZoneInfo.FindSystemTimeZoneById("America/Costa_Rica")); // default UTC
+
+    schedule.Send(new RetryGatewayTimeouts()).EveryMinutes(15);
+    schedule.Send(new SendDailyDigest()).DailyAt(8, 0).Weekdays();
+    schedule.Send(new PurgeOldOrders()).DailyAt(3, 0).InTimeZone(TimeZoneInfo.Utc);
+    schedule.Send(new Reconcile()).Cron("0 */6 * * *");
+});
+
+messenger.Route<RetryGatewayTimeouts>().To(AppQueues.Async);
+```
+
+Each scheduled message goes through the bus, so **its route decides where it runs**. Route jobs to a queue: the
+scheduler only sends them, and the worker gives them retries and the failure queue. An unrouted message runs its
+handlers inside the scheduler, where a failure is logged and not retried.
+
+Frequencies follow the calendar, not a timer: `Hourly()` runs at minute 0 of every hour, whatever time the application
+started. An entry has one frequency:
+
+| Frequency | Runs |
+|---|---|
+| `EverySeconds(n)`, `EveryMinutes(n)`, `EveryHours(n)` | Every `n` units; `n` must divide 60 (24 for hours), so runs stay evenly spaced |
+| `Hourly()`, `HourlyAt(minute)` | Every hour |
+| `Daily()`, `DailyAt(hour, minute)` | Every day; `Daily()` at midnight |
+| `Weekly()`, `WeeklyOn(day, hour, minute)` | Every week; `Weekly()` on Sunday at midnight |
+| `Monthly()`, `MonthlyOn(day, hour, minute)`, `LastDayOfMonth(hour, minute)` | Every month; `Monthly()` on the 1st at midnight |
+| `Cron("...")` | A cron expression: five fields, or six with seconds first |
+
+Constraints narrow it down: `Weekdays()`, `Weekends()` and `On(DayOfWeek...)` with frequencies up to daily, and
+`Between(start, end)` with any of them (`EveryMinutes(5).Between(new(8, 30), new(17, 0))`; a start after the end spans
+midnight). An entry without a frequency, with two, or with days of the week that do not fit its frequency throws at
+startup, as does an invalid cron expression.
+
+### Messages built for each run
+
+`Send(message)` sends the same instance every time, which suits messages without data. Messages that need the time
+they run for take a factory, which receives a `ScheduledRun`:
+
+```csharp
+schedule.Send(run => new SyncChanges(Since: run.PreviousAt, Until: run.ScheduledAt))
+    .Hourly()
+    .OnMissedRuns(MissedRuns.RunAll);
+```
+
+`ScheduledAt` is the occurrence, in the entry's time zone, not the current time: a missed run caught up later keeps its
+own time. `PreviousAt` is the occurrence before it by the calendar. Handlers read the same through the
+`ScheduledStamp` of the envelope, with `IMessageContext`.
+
+### State, missed runs and several servers
+
+The scheduler keeps the last occurrence of each entry in a store. By default the store is in memory: each occurrence
+is sent once per process, and a restart forgets everything. Keep it in your `DbContext` instead, so missed runs are
+caught up after a restart and each occurrence is sent once across every server that runs the schedule:
+
+```csharp
+messenger.AddEntityFrameworkCoreScheduleStore<AppDbContext>();
+
+// In AppDbContext.OnModelCreating, then add a migration:
+modelBuilder.AddMessengerSchedules(); // table "messenger_schedules"
+```
+
+Each occurrence is claimed in the store and confirmed only after its message is sent; a failed send is tried again.
+When the message is routed to the EF Core transport of the same `DbContext`, the claim and the message are saved in
+one transaction. Delivery is at least once, as everywhere in Messenger.
+
+What an entry does with the occurrences missed while no scheduler ran is set per entry with `OnMissedRuns(...)`:
+
+| `MissedRuns` | Missed occurrences |
+|---|---|
+| `RunLast` (default) | The last one runs, once |
+| `RunAll` | Every one runs, oldest first. Use it with `PreviousAt` windows, which otherwise leave gaps |
+| `Skip` | None; the entry continues at its next occurrence |
+
+A new entry catches up nothing: it starts at its next occurrence. The state belongs to the entry's name, by default
+the message alias (or type name) and the cron expression, so changing the frequency starts the entry over. Name it to
+keep its state, or to schedule one message twice; duplicate names throw at startup:
+
+```csharp
+schedule.Send(new PurgeOldOrders()).DailyAt(3, 0).Named("purge-old-orders");
+```
+
+The scheduler does not stop two handlers of one message from running at the same time: a job slower than its
+frequency, on a queue with several workers or `Concurrency` above 1, may overlap with itself.
 
 ---
 
@@ -382,6 +480,11 @@ public static MessengerBuilder AddMyTransport(this MessengerBuilder messenger, p
     return messenger.AddTransport<MyTransport>(queues);
 }
 ```
+
+A schedule store for another database implements `IScheduleStateStore`: reading an entry's last run, and claiming an
+occurrence only while the last run is still the one the scheduler read. The `IScheduleClaim` it returns becomes
+permanent on `CompleteAsync`, and is reverted when disposed without it. Register it in the service collection inside
+`AddMessenger`, with the lifetime it needs; it replaces the in-memory store.
 
 ## License
 

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Entity Framework Core transport for ArielEspinoza.Messenger: an outbox in the application's DbContext, with queues stored in a database table.</Description>
+    <Description>Entity Framework Core transport for ArielEspinoza.Messenger: an outbox in the application's DbContext, with queues stored in a database table, and a store for the schedule state.</Description>
     <PackageTags>messenger;message-bus;outbox;queue;efcore;entity-framework-core;dotnet</PackageTags>
   </PropertyGroup>
 
