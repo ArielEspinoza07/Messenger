@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Routing;
+using ArielEspinoza.Messenger.Scheduling;
 
 namespace ArielEspinoza.Messenger;
 
@@ -14,4 +15,5 @@ internal sealed record MessengerConfiguration(
     IReadOnlyList<Type> DispatchMiddleware,
     IReadOnlyList<Type> HandleMiddleware,
     IReadOnlyDictionary<QueueName, WorkerOptions> Workers,
-    JsonSerializerOptions JsonOptions);
+    JsonSerializerOptions JsonOptions,
+    IReadOnlyList<ScheduleEntry> Schedule);

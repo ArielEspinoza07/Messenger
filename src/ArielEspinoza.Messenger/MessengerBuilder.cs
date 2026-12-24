@@ -3,6 +3,7 @@ using System.Text.Json;
 
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Routing;
+using ArielEspinoza.Messenger.Scheduling;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -20,6 +21,8 @@ public sealed class MessengerBuilder
     private readonly List<Type> _handleMiddleware = [];
     private readonly Dictionary<QueueName, WorkerOptions> _workers = [];
     private QueueName? _failureQueue;
+    private readonly List<ScheduleEntryBuilder> _scheduleEntries = [];
+    private TimeZoneInfo? _scheduleTimeZone;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
 
     internal MessengerBuilder(IServiceCollection services) => Services = services;
@@ -215,6 +218,36 @@ public sealed class MessengerBuilder
         return this;
     }
 
+    /// <summary>
+    /// Adds recurring messages. Each call adds to the previous ones, so every module can add its own entries. The
+    /// schedule runs in every process that configures it; each occurrence is sent once, even with several processes,
+    /// as long as they share a persistent schedule store.
+    /// </summary>
+    /// <param name="configure">Adds the entries.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public MessengerBuilder Schedule(Action<ScheduleBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        configure(new ScheduleBuilder(this));
+        return this;
+    }
+
+    internal void SetScheduleTimeZone(TimeZoneInfo timeZone)
+    {
+        if (_scheduleTimeZone is not null)
+            throw new InvalidOperationException($"The schedule's time zone is already set to '{_scheduleTimeZone.Id}'.");
+
+        _scheduleTimeZone = timeZone;
+    }
+
+    internal ScheduleEntryBuilder AddScheduleEntry(ScheduleEntryBuilder entry)
+    {
+        _scheduleEntries.Add(entry);
+        return entry;
+    }
+
     internal MessengerBuilder AddRoute(Type messageType, MessageRoute route)
     {
         if (!_routes.TryAdd(messageType, route))
@@ -260,6 +293,8 @@ public sealed class MessengerBuilder
                     $"Transport '{transportType.Name}' has queues but is not registered in the service collection.");
         }
 
+        var schedule = BuildSchedule();
+
         return new MessengerConfiguration(
             new Dictionary<Type, MessageRoute>(_routes),
             new Dictionary<QueueName, Type>(_transports),
@@ -268,7 +303,22 @@ public sealed class MessengerBuilder
             [.. _dispatchMiddleware],
             [.. _handleMiddleware],
             new Dictionary<QueueName, WorkerOptions>(_workers),
-            ReadOnlyJsonOptions());
+            ReadOnlyJsonOptions(),
+            schedule);
+    }
+
+    private List<ScheduleEntry> BuildSchedule()
+    {
+        var entries = _scheduleEntries
+            .Select(e => e.Build(_scheduleTimeZone ?? TimeZoneInfo.Utc, _aliases))
+            .ToList();
+
+        var duplicate = entries.GroupBy(e => e.Name).FirstOrDefault(g => g.Count() > 1);
+        if (duplicate is not null)
+            throw new InvalidOperationException(
+                $"{duplicate.Count()} schedule entries are named '{duplicate.Key}'; give them different names with Named(...).");
+
+        return entries;
     }
 
     // A copy, so the options cannot change after AddMessenger. Read-only options also cache their metadata.
