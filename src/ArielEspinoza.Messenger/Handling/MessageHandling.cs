@@ -1,6 +1,8 @@
 using ArielEspinoza.Messenger.Abstractions;
+using ArielEspinoza.Messenger.Locking;
 using ArielEspinoza.Results;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace ArielEspinoza.Messenger.Handling;
@@ -15,7 +17,63 @@ internal sealed partial class MessageHandling(
     MessageContext context,
     ILogger<MessageHandling> logger)
 {
+    // A message declared WithoutOverlapping is handled under its lock, taken before any middleware runs.
     public async Task<HandlingOutcome> HandleAsync(Envelope envelope, CancellationToken ct)
+    {
+        if (!configuration.Overlapping.TryGetValue(envelope.Message.GetType(), out var rule))
+            return await RunPipelineAsync(envelope, ct);
+
+        string key;
+        IMessageLock? acquired;
+        try
+        {
+            key = rule.LockKey(envelope.Message);
+            acquired = await services.GetRequiredService<IMessageLockStore>().TryAcquireAsync(key, rule.LockFor, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            LogLockFailed(ex, rule.MessageType.Name);
+            return new HandlingOutcome(
+                Error.Failure(
+                    MessengerErrorCodes.UnhandledException,
+                    $"The lock of '{rule.MessageType.Name}' could not be acquired: {ex.Message}"),
+                []);
+        }
+
+        if (acquired is null)
+        {
+            return new HandlingOutcome(
+                Error.Conflict(
+                    MessengerErrorCodes.Overlapping,
+                    $"Another '{rule.MessageType.Name}' with the lock key '{key}' is being handled."),
+                []);
+        }
+
+        try
+        {
+            return await RunPipelineAsync(envelope, ct);
+        }
+        finally
+        {
+            await ReleaseAsync(acquired, rule);
+        }
+    }
+
+    // Released even when stopping. A lock that expired meanwhile means the handling may have overlapped another.
+    private async Task ReleaseAsync(IMessageLock acquired, OverlapRule rule)
+    {
+        try
+        {
+            if (!await acquired.ReleaseAsync(CancellationToken.None))
+                LogLockExpired(acquired.Key, rule.LockFor);
+        }
+        catch (Exception ex)
+        {
+            LogReleaseFailed(ex, acquired.Key);
+        }
+    }
+
+    private async Task<HandlingOutcome> RunPipelineAsync(Envelope envelope, CancellationToken ct)
     {
         var handledBy = new List<string>();
         var previous = context.Current;
@@ -85,4 +143,13 @@ internal sealed partial class MessageHandling(
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Error, Message = "Handler '{Handler}' threw an exception for '{Message}'.")]
     private partial void LogHandlerException(Exception exception, string handler, string message);
+
+    [LoggerMessage(EventId = 3, Level = LogLevel.Error, Message = "The lock of '{Message}' could not be acquired.")]
+    private partial void LogLockFailed(Exception exception, string message);
+
+    [LoggerMessage(EventId = 4, Level = LogLevel.Warning, Message = "The lock of '{Key}' expired after {LockFor} while its message was handled; another message with the same key may have run at the same time. Raise LockFor.")]
+    private partial void LogLockExpired(string key, TimeSpan lockFor);
+
+    [LoggerMessage(EventId = 5, Level = LogLevel.Error, Message = "The lock of '{Key}' could not be released; it holds until it expires.")]
+    private partial void LogReleaseFailed(Exception exception, string key);
 }
