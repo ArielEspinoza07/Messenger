@@ -53,6 +53,24 @@ public sealed class StampTests
     }
 
     [Fact]
+    public void ScheduledStamp_KeepsTheEntryAndTheOccurrence()
+    {
+        var scheduledAt = new DateTimeOffset(2026, 1, 1, 3, 0, 0, TimeSpan.FromHours(-6));
+        var stamp = new ScheduledStamp("purge-old", scheduledAt);
+
+        Assert.Equal("purge-old", stamp.Name);
+        Assert.Equal(scheduledAt, stamp.ScheduledAt);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void ScheduledStamp_WhenTheNameIsEmpty_Throws(string name)
+    {
+        Assert.Throws<ArgumentException>(() => new ScheduledStamp(name, default));
+    }
+
+    [Fact]
     public void ReceivedStamp_RequiresAQueue()
     {
         Assert.Equal(new QueueName("async"), new ReceivedStamp(new QueueName("async")).Queue);
