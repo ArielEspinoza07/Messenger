@@ -8,6 +8,7 @@ public static class MessengerModelBuilderExtensions
     internal const int MaxMessageTypeLength = 500;
     internal const int MaxErrorCodeLength = 200;
     internal const int MaxScheduleNameLength = 200;
+    internal const int MaxLockKeyLength = 200;
 
     /// <summary>
     /// Maps the table that holds the queued messages. Call it from <c>OnModelCreating</c> of the application's
@@ -69,6 +70,35 @@ public static class MessengerModelBuilderExtensions
             schedule.ToTable(tableName, schema);
             schedule.HasKey(s => s.Name);
             schedule.Property(s => s.Name).HasMaxLength(MaxScheduleNameLength);
+        });
+
+        return modelBuilder;
+    }
+
+    /// <summary>
+    /// Maps the table that holds the locks of the messages declared with <c>WithoutOverlapping</c>, used by
+    /// <c>AddEntityFrameworkCoreLockStore</c>. Call it from <c>OnModelCreating</c> of the application's
+    /// <see cref="DbContext"/>, then add a migration: Messenger never creates tables itself.
+    /// </summary>
+    /// <param name="modelBuilder">The model builder.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="schema">The schema, or <see langword="null"/> for the default one.</param>
+    /// <returns>The same <paramref name="modelBuilder"/>, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="tableName"/> is empty.</exception>
+    public static ModelBuilder AddMessengerLocks(
+        this ModelBuilder modelBuilder,
+        string tableName = "messenger_locks",
+        string? schema = null)
+    {
+        ArgumentNullException.ThrowIfNull(modelBuilder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        modelBuilder.Entity<MessengerLock>(messageLock =>
+        {
+            messageLock.ToTable(tableName, schema);
+            messageLock.HasKey(l => l.Key);
+            messageLock.Property(l => l.Key).HasMaxLength(MaxLockKeyLength);
         });
 
         return modelBuilder;
