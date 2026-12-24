@@ -181,6 +181,24 @@ public sealed class FailedMessagesTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task BatchesClaimedAtTheSameTime_DoNotShareMessages()
+    {
+        const int stored = 15;
+        for (var i = 0; i < stored; i++)
+            await StoreFailedAsync(new PaymentJob($"P-{i}"), "Gateway.Timeout");
+
+        // SQLite waits for its write lock synchronously, so each claim runs on a thread of its own.
+        var batches = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => Task.Run(() => InScopeAsync(
+            sp => sp.GetRequiredService<EntityFrameworkCoreTransport<AppDbContext>>().ClaimBatchAsync(Queues.Failed, 10, null, Ct)), Ct)));
+        var rest = await InScopeAsync(
+            sp => sp.GetRequiredService<EntityFrameworkCoreTransport<AppDbContext>>().ClaimBatchAsync(Queues.Failed, stored, null, Ct));
+
+        var claimed = batches.SelectMany(b => b).Concat(rest).Select(m => m.Id).ToList();
+        Assert.Equal(stored, claimed.Count);
+        Assert.Equal(stored, claimed.Distinct().Count());
+    }
+
+    [Fact]
     public async Task AnUnknownOrMalformedId_IsNotFound()
     {
         var results = await InScopeAsync(async sp =>

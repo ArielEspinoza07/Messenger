@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 using ArielEspinoza.Messenger.Abstractions;
 
 using Microsoft.Data.Sqlite;
@@ -189,6 +191,86 @@ public sealed class EntityFrameworkCoreTransportTests : IAsyncDisposable
         await received[1].RejectAsync(Ct);
 
         Assert.Empty(await RowsAsync());
+    }
+
+    [Fact]
+    public async Task ReceiversCompetingForAQueue_GetEachMessageOnce()
+    {
+        const int receivers = 3;
+        const int messagesPerRound = 30;
+        Build(_ => { });
+
+        for (var round = 0; round < 3; round++)
+        {
+            for (var i = 0; i < messagesPerRound; i++)
+                await SendAsync(new OrderPlaced($"{round}-{i}"));
+
+            var received = new ConcurrentQueue<string>();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            using var ticker = Tick(cts.Token);
+
+            // Without acknowledging, so every message stays reserved and a second delivery would be counted.
+            async Task ReceiveUntilCancelledAsync()
+            {
+                await using var scope = _provider!.CreateAsyncScope();
+                var receiver = scope.ServiceProvider.GetRequiredService<EntityFrameworkCoreTransport<AppDbContext>>();
+                try
+                {
+                    await foreach (var message in receiver.ReceiveAsync(Queues.Async, cts.Token))
+                        received.Enqueue(((OrderPlaced)message.Envelope.Message).Number);
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                }
+            }
+
+            var receiving = Enumerable.Range(0, receivers).Select(_ => Task.Run(ReceiveUntilCancelledAsync, Ct)).ToList();
+            while (received.Count < messagesPerRound && !cts.IsCancellationRequested)
+                await Task.Delay(10, Ct);
+
+            // Give a duplicate time to arrive, then stop the receivers.
+            await Task.Delay(300, Ct);
+            await cts.CancelAsync();
+            await Task.WhenAll(receiving);
+
+            var expected = Enumerable.Range(0, messagesPerRound).Select(i => $"{round}-{i}").Order();
+            Assert.Equal(expected, received.Order());
+        }
+    }
+
+    [Fact]
+    public async Task AMessageDeliveredAgainAfterItsReservationExpired_CanBeAcknowledgedByBothReceivers()
+    {
+        Build(_ => { });
+        await SendAsync(new OrderPlaced("A-1"));
+        var first = Assert.Single(await ReceiveAsync(Queues.Async, 1));
+
+        // The first handler is still running when its reservation expires, so the message is delivered again.
+        _time.Advance(TimeSpan.FromMinutes(6));
+        var second = Assert.Single(await ReceiveAsync(Queues.Async, 1));
+        Assert.Equal(first.Envelope.Message, second.Envelope.Message);
+
+        await second.AckAsync(Ct);
+        await first.AckAsync(Ct);
+        await first.RejectAsync(Ct);
+
+        Assert.Empty(await RowsAsync());
+    }
+
+    [Fact]
+    public async Task AcknowledgingAMessageTwice_LeavesTheOtherMessages()
+    {
+        Build(_ => { });
+        await SendAsync(new OrderPlaced("A-1"));
+        await SendAsync(new OrderPlaced("A-2"));
+        var secondId = (await RowsAsync())[1].Id;
+        var received = await ReceiveAsync(Queues.Async, 2);
+
+        await received[0].AckAsync(Ct);
+        await received[0].AckAsync(Ct);
+
+        Assert.Equal(secondId, Assert.Single(await RowsAsync()).Id);
     }
 
     [Fact]
