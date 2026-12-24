@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 
 using ArielEspinoza.Messenger.Abstractions;
 
@@ -20,15 +19,13 @@ internal sealed record TransportSettings<TContext>(EntityFrameworkCoreTransportO
 internal sealed partial class EntityFrameworkCoreTransport<TContext>(
     TContext context,
     IServiceScopeFactory scopeFactory,
-    IMessageSerializer serializer,
+    MessengerMessageSerializer serializer,
     MessengerQueues queues,
     TransportSettings<TContext> settings,
     TimeProvider time,
     ILogger<EntityFrameworkCoreTransport<TContext>> logger) : ITransactionalMessageSender, IMessageReceiver, IQueueBrowser
     where TContext : DbContext
 {
-    private const string TypeHeader = "type";
-
     private EntityFrameworkCoreTransportOptions Options => settings.Options;
 
     private DateTime Now => time.GetUtcNow().UtcDateTime;
@@ -38,24 +35,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
         ArgumentNullException.ThrowIfNull(queue);
         ArgumentNullException.ThrowIfNull(envelope);
 
-        var serialized = serializer.Serialize(envelope);
-        var messageType = serialized.Headers.TryGetValue(TypeHeader, out var type) ? type : envelope.Message.GetType().Name;
-        if (messageType.Length > MessengerModelBuilderExtensions.MaxMessageTypeLength)
-            throw new InvalidOperationException(
-                $"The type name of '{envelope.Message.GetType().Name}' is longer than {MessengerModelBuilderExtensions.MaxMessageTypeLength} "
-                + "characters; give the message a shorter alias with Message<T>(alias).");
-
-        var now = Now;
-        context.Set<MessengerMessage>().Add(new MessengerMessage
-        {
-            QueueName = queue.Value,
-            Body = serialized.Body.ToArray(),
-            MessageType = messageType,
-            Headers = JsonSerializer.Serialize(serialized.Headers),
-            ErrorCode = Truncate(envelope.Last<ErrorDetailsStamp>()?.Code, MessengerModelBuilderExtensions.MaxErrorCodeLength),
-            CreatedAt = now,
-            AvailableAt = now + (envelope.Last<DelayStamp>()?.Delay ?? TimeSpan.Zero),
-        });
+        context.Set<MessengerMessage>().Add(serializer.ToRow(queue, envelope, Now));
 
         return Task.CompletedTask;
     }
@@ -98,7 +78,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
             .Take(take)
             .ToListAsync(ct);
 
-        return [.. rows.Select(ToStoredMessage)];
+        return [.. rows.Select(serializer.ToStoredMessage)];
     }
 
     public async Task<StoredMessage?> FindAsync(QueueName queue, string id, CancellationToken ct)
@@ -109,7 +89,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var row = await InQueue(Messages(scope), queue, filter: null).FirstOrDefaultAsync(m => m.Id == rowId, ct);
-        return row is null ? null : ToStoredMessage(row);
+        return row is null ? null : serializer.ToStoredMessage(row);
     }
 
     public async Task<bool> ClaimAsync(QueueName queue, string id, CancellationToken ct)
@@ -140,7 +120,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
         foreach (var candidate in candidates)
         {
             if (await TryReserveAsync(messages, queue, candidate.Id, now, ct))
-                claimed.Add(ToStoredMessage(candidate));
+                claimed.Add(serializer.ToStoredMessage(candidate));
         }
 
         return claimed;
@@ -197,7 +177,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
             if (!await TryReserveAsync(messages, queue, candidate.Id, now, ct))
                 continue;
 
-            if (Deserialize(candidate, out var exception) is { } envelope)
+            if (serializer.ToEnvelope(candidate, out var exception) is { } envelope)
             {
                 received.Add(new ReceivedMessage(envelope, candidate.Id, scopeFactory));
             }
@@ -210,27 +190,6 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
 
         return received;
     }
-
-    private Envelope? Deserialize(MessengerMessage message, out Exception? exception)
-    {
-        try
-        {
-            var headers = JsonSerializer.Deserialize<Dictionary<string, string>>(message.Headers) ?? [];
-            exception = null;
-            return serializer.Deserialize(new SerializedEnvelope(message.Body, headers));
-        }
-        catch (Exception ex)
-        {
-            exception = ex;
-            return null;
-        }
-    }
-
-    private StoredMessage ToStoredMessage(MessengerMessage row) => new(
-        row.Id.ToString(CultureInfo.InvariantCulture),
-        row.MessageType,
-        Deserialize(row, out _),
-        new DateTimeOffset(DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc)));
 
     // A message that cannot be deserialized never will: it moves to the failure queue as it is, or, without one,
     // stays in its queue reserved forever, so it is kept for inspection but never delivered again.
@@ -256,9 +215,6 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
 
     private static long? ParseId(string id) =>
         long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : null;
-
-    private static string? Truncate(string? value, int length) =>
-        value is { Length: var l } && l > length ? value[..length] : value;
 
     [LoggerMessage(EventId = 30, Level = LogLevel.Error, Message = "Message {Id} in queue '{Queue}' could not be deserialized; it was set aside and will not be delivered again.")]
     private partial void LogDeserializationFailed(Exception? exception, long id, string queue);
