@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using ArielEspinoza.Messenger.Abstractions;
+using ArielEspinoza.Messenger.Locking;
 using ArielEspinoza.Messenger.Routing;
 using ArielEspinoza.Messenger.Scheduling;
 
@@ -16,4 +17,5 @@ internal sealed record MessengerConfiguration(
     IReadOnlyList<Type> HandleMiddleware,
     IReadOnlyDictionary<QueueName, WorkerOptions> Workers,
     JsonSerializerOptions JsonOptions,
-    IReadOnlyList<ScheduleEntry> Schedule);
+    IReadOnlyList<ScheduleEntry> Schedule,
+    IReadOnlyDictionary<Type, OverlapRule> Overlapping);

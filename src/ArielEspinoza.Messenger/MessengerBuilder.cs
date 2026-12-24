@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 
 using ArielEspinoza.Messenger.Abstractions;
+using ArielEspinoza.Messenger.Locking;
 using ArielEspinoza.Messenger.Routing;
 using ArielEspinoza.Messenger.Scheduling;
 
@@ -24,6 +25,7 @@ public sealed class MessengerBuilder
     private readonly List<ScheduleEntryBuilder> _scheduleEntries = [];
     private TimeZoneInfo? _scheduleTimeZone;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly Dictionary<Type, (Func<object, object?>? Key, OverlapOptions Options)> _overlapping = [];
 
     internal MessengerBuilder(IServiceCollection services) => Services = services;
 
@@ -219,6 +221,35 @@ public sealed class MessengerBuilder
     }
 
     /// <summary>
+    /// Keeps messages of <typeparamref name="TMessage"/> from being handled at the same time: while one is handled, the
+    /// worker delays or discards the others, and a synchronous dispatch fails with <c>Messenger.Overlapping</c>.
+    /// </summary>
+    /// <typeparam name="TMessage">The exact message type.</typeparam>
+    /// <param name="configure">Sets how long the lock holds and what happens to a locked message.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TMessage"/> is already declared.</exception>
+    public MessengerBuilder WithoutOverlapping<TMessage>(Action<OverlapOptions>? configure = null)
+        where TMessage : class
+        => AddOverlapping(typeof(TMessage), key: null, configure);
+
+    /// <summary>
+    /// Keeps messages of <typeparamref name="TMessage"/> with the same key from being handled at the same time; messages
+    /// with different keys are handled in parallel. See <see cref="WithoutOverlapping{TMessage}(Action{OverlapOptions}?)"/>.
+    /// </summary>
+    /// <typeparam name="TMessage">The exact message type.</typeparam>
+    /// <param name="key">The key of a message, such as <c>m => m.CustomerId</c>, formatted with the invariant culture; never empty.</param>
+    /// <param name="configure">Sets how long the lock holds and what happens to a locked message.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TMessage"/> is already declared.</exception>
+    public MessengerBuilder WithoutOverlapping<TMessage>(Func<TMessage, object?> key, Action<OverlapOptions>? configure = null)
+        where TMessage : class
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return AddOverlapping(typeof(TMessage), message => key((TMessage)message), configure);
+    }
+
+    /// <summary>
     /// Adds recurring messages. Each call adds to the previous ones, so every module can add its own entries. The
     /// schedule runs in every process that configures it; each occurrence is sent once, even with several processes,
     /// as long as they share a persistent schedule store.
@@ -304,8 +335,33 @@ public sealed class MessengerBuilder
             [.. _handleMiddleware],
             new Dictionary<QueueName, WorkerOptions>(_workers),
             ReadOnlyJsonOptions(),
-            schedule);
+            schedule,
+            BuildOverlapping());
     }
+
+    private MessengerBuilder AddOverlapping(Type messageType, Func<object, object?>? key, Action<OverlapOptions>? configure)
+    {
+        if (_overlapping.ContainsKey(messageType))
+            throw new InvalidOperationException($"'{messageType.Name}' is already declared WithoutOverlapping.");
+
+        var options = new OverlapOptions();
+        configure?.Invoke(options);
+
+        _overlapping.Add(messageType, (key, options));
+        return this;
+    }
+
+    // After every alias is known: the lock key starts with the alias, or the full name without one.
+    private Dictionary<Type, OverlapRule> BuildOverlapping() =>
+        _overlapping.ToDictionary(
+            o => o.Key,
+            o => new OverlapRule(
+                o.Key,
+                _aliases.TryGetValue(o.Key, out var alias) ? alias : o.Key.FullName ?? o.Key.Name,
+                o.Value.Key,
+                o.Value.Options.LockFor,
+                o.Value.Options.WhenLocked,
+                o.Value.Options.DelayWhenLocked));
 
     private List<ScheduleEntry> BuildSchedule()
     {
