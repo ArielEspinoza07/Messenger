@@ -1,6 +1,7 @@
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Handling;
 using ArielEspinoza.Messenger.Routing;
+using ArielEspinoza.Messenger.Scheduling;
 using ArielEspinoza.Messenger.Serialization;
 using ArielEspinoza.Messenger.Worker;
 
@@ -14,8 +15,8 @@ namespace ArielEspinoza.Messenger;
 public static class MessengerServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds Messenger, configured by <paramref name="configure"/>, and a hosted service for each worker. Requires
-    /// logging, which the generic host registers.
+    /// Adds Messenger, configured by <paramref name="configure"/>, and a hosted service for each worker and for the
+    /// schedule. Requires logging, which the generic host registers.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">Configures handlers, transports, routes, aliases, middleware and workers.</param>
@@ -56,6 +57,12 @@ public static class MessengerServiceCollectionExtensions
         {
             services.AddSingleton<IHostedService>(sp =>
                 ActivatorUtilities.CreateInstance<MessengerWorker>(sp, queue, options));
+        }
+
+        if (configuration.Schedule.Count > 0)
+        {
+            services.TryAddSingleton<IScheduleStateStore, InMemoryScheduleStateStore>();
+            services.AddSingleton<IHostedService, MessengerScheduler>();
         }
 
         return services;
