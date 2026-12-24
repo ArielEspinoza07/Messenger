@@ -1,5 +1,6 @@
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Handling;
+using ArielEspinoza.Messenger.Locking;
 using ArielEspinoza.Results;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -91,7 +92,11 @@ internal sealed partial class MessengerWorker(
 
         try
         {
-            if (outcome.Result.IsFailure)
+            if (outcome.Result.IsFailure
+                && outcome.Result.Error.Code == MessengerErrorCodes.Overlapping
+                && configuration.Overlapping.TryGetValue(envelope.Message.GetType(), out var rule))
+                await HandleLockedAsync(envelope, rule, ct);
+            else if (outcome.Result.IsFailure)
                 await HandleFailureAsync(envelope, outcome, ct);
 
             await received.AckAsync(ct);
@@ -101,6 +106,25 @@ internal sealed partial class MessengerWorker(
             // Not acknowledged: the transport delivers it again, so no message is lost.
             LogFailureHandlingFailed(ex, envelope.Message.GetType().Name, queue.Value);
         }
+    }
+
+    // Another message with the same lock key is being handled: not a failure, so it never reaches the failure queue.
+    // Delayed, it keeps its retry count.
+    private async Task HandleLockedAsync(Envelope envelope, OverlapRule rule, CancellationToken ct)
+    {
+        var messageName = envelope.Message.GetType().Name;
+
+        if (rule.WhenLocked == WhenLocked.Discard)
+        {
+            LogDiscardedWhileLocked(messageName, queue.Value);
+            return;
+        }
+
+        LogDelayedWhileLocked(messageName, queue.Value, rule.DelayWhenLocked);
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var next = envelope.Without<ReceivedStamp>().Without<DelayStamp>().With(new DelayStamp(rule.DelayWhenLocked));
+        await SendAsync(scope.ServiceProvider, queue, next, ct);
     }
 
     // In a new scope: the scope of the failed handlers may hold changes they did not save, and a transactional sender
@@ -147,6 +171,12 @@ internal sealed partial class MessengerWorker(
         if (sender is ITransactionalMessageSender transactional)
             await transactional.CommitAsync(ct);
     }
+
+    [LoggerMessage(EventId = 25, Level = LogLevel.Debug, Message = "'{Message}' from queue '{Queue}' waits for another message with the same lock key; delivered again in {Delay}.")]
+    private partial void LogDelayedWhileLocked(string message, string queue, TimeSpan delay);
+
+    [LoggerMessage(EventId = 26, Level = LogLevel.Information, Message = "'{Message}' from queue '{Queue}' was discarded: another message with the same lock key is being handled.")]
+    private partial void LogDiscardedWhileLocked(string message, string queue);
 
     [LoggerMessage(EventId = 20, Level = LogLevel.Error, Message = "Receiving from queue '{Queue}' failed; retrying in {Delay}.")]
     private partial void LogReceiveFailed(Exception exception, string queue, TimeSpan delay);
