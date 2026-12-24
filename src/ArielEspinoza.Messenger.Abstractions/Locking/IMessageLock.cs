@@ -15,8 +15,8 @@ public interface IMessageLock : IAsyncDisposable
     /// <summary>Releases the lock, if it is still this one: an expired lock may have been acquired by someone else.</summary>
     /// <param name="ct">A token to cancel the operation.</param>
     /// <returns>
-    /// <see langword="true"/> when the lock was released; <see langword="false"/> when it had expired and was no longer
-    /// this one, so another message with the same key may have been handled at the same time.
+    /// <see langword="true"/> when the lock was released before it expired; <see langword="false"/> when it had expired,
+    /// so another message with the same key may have been handled at the same time.
     /// </returns>
     Task<bool> ReleaseAsync(CancellationToken ct = default);
 }

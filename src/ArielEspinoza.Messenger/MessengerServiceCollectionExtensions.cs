@@ -1,5 +1,6 @@
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Handling;
+using ArielEspinoza.Messenger.Locking;
 using ArielEspinoza.Messenger.Routing;
 using ArielEspinoza.Messenger.Scheduling;
 using ArielEspinoza.Messenger.Serialization;
@@ -58,6 +59,9 @@ public static class MessengerServiceCollectionExtensions
             services.AddSingleton<IHostedService>(sp =>
                 ActivatorUtilities.CreateInstance<MessengerWorker>(sp, queue, options));
         }
+
+        if (configuration.Overlapping.Count > 0)
+            services.TryAddSingleton<IMessageLockStore, InMemoryMessageLockStore>();
 
         if (configuration.Schedule.Count > 0)
         {
