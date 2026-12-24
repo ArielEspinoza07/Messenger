@@ -307,6 +307,10 @@ Constraints narrow it down: `Weekdays()`, `Weekends()` and `On(DayOfWeek...)` wi
 midnight). An entry without a frequency, with two, or with days of the week that do not fit its frequency throws at
 startup, as does an invalid cron expression.
 
+Cron expressions are evaluated by [Cronos](https://github.com/HangfireIO/Cronos). When an expression sets both the day
+of the month and the day of the week, both must match, unlike Linux cron, which runs when either does: `0 0 1 * 1-5`
+runs on the 1st only when it falls on a weekday. For the first weekday of the month, write `0 0 1W * *`.
+
 ### Messages built for each run
 
 `Send(message)` sends the same instance every time, which suits messages without data. Messages that need the time
