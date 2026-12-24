@@ -14,8 +14,7 @@ internal sealed record TransportSettings<TContext>(EntityFrameworkCoreTransportO
     where TContext : DbContext;
 
 // Scoped. Sending adds the message to the application's DbContext, so it is saved with the application's changes
-// (an outbox). Receiving and browsing query with a DbContext of their own, and reserve each message with a conditional
-// update, which works the same on every provider.
+// (an outbox). Receiving and browsing query the table with a DbContext of their own.
 internal sealed partial class EntityFrameworkCoreTransport<TContext>(
     TContext context,
     IServiceScopeFactory scopeFactory,
@@ -64,7 +63,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
         ArgumentNullException.ThrowIfNull(queue);
 
         await using var scope = scopeFactory.CreateAsyncScope();
-        return await InQueue(Messages(scope), queue, filter).CountAsync(ct);
+        return await Table(scope).InQueue(queue, filter).CountAsync(ct);
     }
 
     public async Task<IReadOnlyList<StoredMessage>> ListAsync(QueueName queue, int skip, int take, FailedMessageFilter? filter, CancellationToken ct)
@@ -72,7 +71,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
         ArgumentNullException.ThrowIfNull(queue);
 
         await using var scope = scopeFactory.CreateAsyncScope();
-        var rows = await InQueue(Messages(scope), queue, filter)
+        var rows = await Table(scope).InQueue(queue, filter)
             .OrderByDescending(m => m.Id)
             .Skip(skip)
             .Take(take)
@@ -88,7 +87,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
             return null;
 
         await using var scope = scopeFactory.CreateAsyncScope();
-        var row = await InQueue(Messages(scope), queue, filter: null).FirstOrDefaultAsync(m => m.Id == rowId, ct);
+        var row = await Table(scope).InQueue(queue).FirstOrDefaultAsync(m => m.Id == rowId, ct);
         return row is null ? null : serializer.ToStoredMessage(row);
     }
 
@@ -99,7 +98,8 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
             return false;
 
         await using var scope = scopeFactory.CreateAsyncScope();
-        return await TryReserveAsync(Messages(scope), queue, rowId, Now, ct);
+        var now = Now;
+        return await Table(scope).TryReserveAsync(queue, rowId, now, now + Options.LockDuration, ct);
     }
 
     public async Task<IReadOnlyList<StoredMessage>> ClaimBatchAsync(QueueName queue, int take, FailedMessageFilter? filter, CancellationToken ct)
@@ -107,19 +107,13 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
         ArgumentNullException.ThrowIfNull(queue);
 
         await using var scope = scopeFactory.CreateAsyncScope();
-        var messages = Messages(scope);
+        var table = Table(scope);
         var now = Now;
 
-        var candidates = await InQueue(messages, queue, filter)
-            .Where(m => m.LockedUntil == null || m.LockedUntil < now)
-            .OrderBy(m => m.Id)
-            .Take(take)
-            .ToListAsync(ct);
-
         var claimed = new List<StoredMessage>();
-        foreach (var candidate in candidates)
+        foreach (var candidate in await table.UnreservedAsync(queue, filter, now, take, ct))
         {
-            if (await TryReserveAsync(messages, queue, candidate.Id, now, ct))
+            if (await table.TryReserveAsync(queue, candidate.Id, now, now + Options.LockDuration, ct))
                 claimed.Add(serializer.ToStoredMessage(candidate));
         }
 
@@ -133,84 +127,37 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
             return false;
 
         await using var scope = scopeFactory.CreateAsyncScope();
-        return await Messages(scope).Where(m => m.Id == rowId && m.QueueName == queue.Value).ExecuteDeleteAsync(ct) > 0;
+        return await Table(scope).DeleteAsync(queue, rowId, ct);
     }
 
-    private static DbSet<MessengerMessage> Messages(AsyncServiceScope scope) =>
-        scope.ServiceProvider.GetRequiredService<TContext>().Set<MessengerMessage>();
-
-    private static IQueryable<MessengerMessage> InQueue(DbSet<MessengerMessage> messages, QueueName queue, FailedMessageFilter? filter)
-    {
-        var query = messages.AsNoTracking().Where(m => m.QueueName == queue.Value);
-        if (filter?.MessageType is { } messageType)
-            query = query.Where(m => m.MessageType == messageType);
-        if (filter?.ErrorCode is { } errorCode)
-            query = query.Where(m => m.ErrorCode == errorCode);
-
-        return query;
-    }
-
-    // Reserved only if nobody reserved it first.
-    private async Task<bool> TryReserveAsync(DbSet<MessengerMessage> messages, QueueName queue, long id, DateTime now, CancellationToken ct)
-    {
-        var lockedUntil = now + Options.LockDuration;
-        return await messages
-            .Where(m => m.Id == id && m.QueueName == queue.Value && (m.LockedUntil == null || m.LockedUntil < now))
-            .ExecuteUpdateAsync(s => s.SetProperty(m => m.LockedUntil, lockedUntil), ct) > 0;
-    }
+    private static MessengerMessageTable Table(AsyncServiceScope scope) =>
+        new(scope.ServiceProvider.GetRequiredService<TContext>().Set<MessengerMessage>());
 
     private async Task<List<IReceivedMessage>> ReceiveBatchAsync(QueueName queue, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
-        var messages = Messages(scope);
+        var table = Table(scope);
         var now = Now;
 
-        var candidates = await InQueue(messages, queue, filter: null)
-            .Where(m => m.AvailableAt <= now && (m.LockedUntil == null || m.LockedUntil < now))
-            .OrderBy(m => m.Id)
-            .Take(Options.BatchSize)
-            .ToListAsync(ct);
-
         var received = new List<IReceivedMessage>();
-        foreach (var candidate in candidates)
+        foreach (var candidate in await table.DeliverableAsync(queue, now, Options.BatchSize, ct))
         {
-            if (!await TryReserveAsync(messages, queue, candidate.Id, now, ct))
+            if (!await table.TryReserveAsync(queue, candidate.Id, now, now + Options.LockDuration, ct))
                 continue;
 
             if (serializer.ToEnvelope(candidate, out var exception) is { } envelope)
             {
-                received.Add(new ReceivedMessage(envelope, candidate.Id, scopeFactory));
+                received.Add(new ReceivedMessage(envelope, queue, candidate.Id, scopeFactory));
             }
             else
             {
+                // A message that cannot be deserialized never will.
                 LogDeserializationFailed(exception, candidate.Id, queue.Value);
-                await SetAsideAsync(messages, candidate.Id, queue, ct);
+                await table.SetAsideAsync(queue, candidate.Id, queues.FailureQueue, Now, ct);
             }
         }
 
         return received;
-    }
-
-    // A message that cannot be deserialized never will: it moves to the failure queue as it is, or, without one,
-    // stays in its queue reserved forever, so it is kept for inspection but never delivered again.
-    private async Task SetAsideAsync(DbSet<MessengerMessage> messages, long id, QueueName queue, CancellationToken ct)
-    {
-        var row = messages.Where(m => m.Id == id);
-
-        if (queues.FailureQueue is { } failureQueue && failureQueue != queue)
-        {
-            var now = Now;
-            await row.ExecuteUpdateAsync(
-                s => s
-                    .SetProperty(m => m.QueueName, failureQueue.Value)
-                    .SetProperty(m => m.ErrorCode, MessengerErrorCodes.NotDeserializable)
-                    .SetProperty(m => m.CreatedAt, now)
-                    .SetProperty(m => m.LockedUntil, (DateTime?)null),
-                ct);
-            return;
-        }
-
-        await row.ExecuteUpdateAsync(s => s.SetProperty(m => m.LockedUntil, DateTime.MaxValue), ct);
     }
 
     private static long? ParseId(string id) =>
@@ -220,7 +167,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
     private partial void LogDeserializationFailed(Exception? exception, long id, string queue);
 
     // Acknowledging or rejecting deletes the row, with a DbContext of its own.
-    private sealed class ReceivedMessage(Envelope envelope, long id, IServiceScopeFactory scopeFactory) : IReceivedMessage
+    private sealed class ReceivedMessage(Envelope envelope, QueueName queue, long id, IServiceScopeFactory scopeFactory) : IReceivedMessage
     {
         public Envelope Envelope { get; } = envelope;
 
@@ -231,7 +178,7 @@ internal sealed partial class EntityFrameworkCoreTransport<TContext>(
         private async Task DeleteAsync(CancellationToken ct)
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            await Messages(scope).Where(m => m.Id == id).ExecuteDeleteAsync(ct);
+            await Table(scope).DeleteAsync(queue, id, ct);
         }
     }
 }
