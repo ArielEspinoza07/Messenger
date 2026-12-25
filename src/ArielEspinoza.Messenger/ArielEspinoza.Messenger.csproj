@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Transport-agnostic message bus for .NET: synchronous or queued delivery by routing, middleware, a worker with retries and a failure queue, and scheduled messages, inspired by Symfony Messenger.</Description>
-    <PackageTags>messenger;message-bus;messaging;queue;worker;outbox;scheduler;cron;dotnet</PackageTags>
+    <Description>Transport-agnostic message bus for .NET: synchronous or queued delivery by routing, middleware, a worker with retries and a failure queue, scheduled messages and messages without overlapping, inspired by Symfony Messenger.</Description>
+    <PackageTags>messenger;message-bus;messaging;queue;worker;outbox;scheduler;cron;lock;dotnet</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

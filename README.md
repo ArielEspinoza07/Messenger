@@ -6,8 +6,9 @@
 [![License](https://img.shields.io/github/license/ArielEspinoza07/Messenger)](https://github.com/ArielEspinoza07/Messenger/blob/main/LICENSE)
 
 A transport-agnostic message bus for .NET, integrated with `ArielEspinoza.Results`. A message is handled at once, or
-sent to a queue and handled later by a worker, depending on routing. Retries, a failure queue, scheduled messages and
-an outbox on Entity Framework Core come out of the box. Inspired by Symfony Messenger, adapted to C# types.
+sent to a queue and handled later by a worker, depending on routing. Retries, a failure queue, scheduled messages,
+messages without overlapping and an outbox on Entity Framework Core come out of the box. Inspired by Symfony
+Messenger, adapted to C# types.
 
 Messenger delivers messages; it returns no business response. For request/response, use `ArielEspinoza.Cqrs`.
 
@@ -15,9 +16,9 @@ Messenger delivers messages; it returns no business response. For request/respon
 
 | Package | Contents |
 |---|---|
-| `ArielEspinoza.Messenger` | The bus, routing, handlers, middleware, the worker with retries and a failure queue, the scheduler, the JSON serializer and an in-memory transport |
-| `ArielEspinoza.Messenger.EntityFrameworkCore` | Queues in a table of your `DbContext`: an outbox, saved with your changes; and the schedule state |
-| `ArielEspinoza.Messenger.Abstractions` | The contracts, to write your own transport, serializer, middleware or schedule store |
+| `ArielEspinoza.Messenger` | The bus, routing, handlers, middleware, the worker with retries and a failure queue, the scheduler, messages without overlapping, the JSON serializer and an in-memory transport |
+| `ArielEspinoza.Messenger.EntityFrameworkCore` | Queues in a table of your `DbContext`: an outbox, saved with your changes; the schedule state and the message locks |
+| `ArielEspinoza.Messenger.Abstractions` | The contracts, to write your own transport, serializer, middleware, schedule store or lock store |
 
 ```bash
 dotnet add package ArielEspinoza.Messenger
@@ -359,8 +360,58 @@ keep its state, or to schedule one message twice; duplicate names throw at start
 schedule.Send(new PurgeOldOrders()).DailyAt(3, 0).Named("purge-old-orders");
 ```
 
-The scheduler does not stop two handlers of one message from running at the same time: a job slower than its
-frequency, on a queue with several workers or `Concurrency` above 1, may overlap with itself.
+The scheduler does not stop two runs of one message from overlapping: a job slower than its frequency, on a queue with
+several workers or `Concurrency` above 1, may run twice at once. Declare it
+[without overlapping](#messages-without-overlapping), with `WhenLocked.Discard` so a run is skipped while the previous
+one is still going.
+
+---
+
+## Messages without overlapping
+
+`WithoutOverlapping<T>()` keeps two messages of a type from being handled at the same time. With a key, only messages
+with the same key exclude each other; the others run in parallel. Every message is still queued: what is excluded is
+handling them at once, not sending them.
+
+```csharp
+messenger
+    .WithoutOverlapping<GenerateReport>(o => o.WhenLocked = WhenLocked.Discard) // one at a time, whatever the message
+    .WithoutOverlapping<SyncCustomer>(m => m.CustomerId)                        // one at a time per customer
+    .WithoutOverlapping<ImportFeed>(m => m.FeedId, o => o.LockFor = TimeSpan.FromMinutes(30));
+```
+
+The lock is taken before any handle middleware runs and released when the handlers finish, whatever the outcome. Its
+key is the message alias (or full type name), plus the message key: `SyncCustomer:42`. An empty key is an error.
+
+While another message with the same key is handled:
+
+| `WhenLocked` | In the worker |
+|---|---|
+| `Delay` (default) | The message goes back to its queue, delivered again after `DelayWhenLocked` (10 s by default). It is not a retry: its retry count does not change |
+| `Discard` | The message is acknowledged without being handled, and logged. For runs that the run in progress makes unnecessary, such as scheduled reports |
+
+A message dispatched synchronously fails with `Messenger.Overlapping` (`ErrorType.Conflict`) in both cases: it cannot
+wait, and discarding it would tell the caller the work was done. A delayed message goes to the end of its queue, so
+arrival order is lost; with `Concurrency` 1 and a single worker, nothing overlaps in the first place.
+
+The lock lasts one delivery: a failure releases it before the retry, which takes it again. It expires after `LockFor`
+(1 hour by default), so a process that crashes does not hold its key forever. Set it above the longest handling of the
+message: a handling that outlasts it is logged as a warning, as another message with the same key may have run
+meanwhile.
+
+By default, locks are kept in memory: they exclude messages within one process, whatever its workers and concurrency.
+With several servers, keep them in your `DbContext`:
+
+```csharp
+messenger.AddEntityFrameworkCoreLockStore<AppDbContext>();
+
+// In AppDbContext.OnModelCreating, then add a migration:
+modelBuilder.AddMessengerLocks(); // table "messenger_locks"
+```
+
+Each lock is saved at once, in a `DbContext` of its own, outside the transaction of the handler, so every server sees
+it. Expiry uses each server's clock: keep them in sync.
+
 
 ---
 
@@ -493,6 +544,10 @@ A schedule store for another database implements `IScheduleStateStore`: reading 
 occurrence only while the last run is still the one the scheduler read. The `IScheduleClaim` it returns becomes
 permanent on `CompleteAsync`, and is reverted when disposed without it. Register it in the service collection inside
 `AddMessenger`, with the lifetime it needs; it replaces the in-memory store.
+
+A lock store implements `IMessageLockStore`: acquiring a key only while no lock that has not expired holds it, with
+an owner of its own. The `IMessageLock` it returns releases the key only for that owner, and reports `false` when the
+lock had expired. Register it the same way; it replaces the in-memory store.
 
 ## License
 

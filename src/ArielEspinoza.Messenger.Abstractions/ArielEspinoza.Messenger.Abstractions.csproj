@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Contracts of ArielEspinoza.Messenger: message bus, handlers, envelope and stamps, middleware, transports, serialization and scheduling.</Description>
+    <Description>Contracts of ArielEspinoza.Messenger: message bus, handlers, envelope and stamps, middleware, transports, serialization, scheduling and message locks.</Description>
     <PackageTags>messenger;message-bus;messaging;queue;abstractions;contracts;dotnet</PackageTags>
   </PropertyGroup>
 
