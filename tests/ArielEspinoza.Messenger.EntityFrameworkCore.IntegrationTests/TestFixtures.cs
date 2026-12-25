@@ -9,7 +9,7 @@ namespace ArielEspinoza.Messenger.EntityFrameworkCore.IntegrationTests;
 
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
-    protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.AddMessengerMessages().AddMessengerSchedules();
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.AddMessengerMessages().AddMessengerSchedules().AddMessengerLocks();
 }
 
 public static class Queues
@@ -59,5 +59,44 @@ public sealed class OrderPlacedHandler(Probe probe) : IMessageHandler<OrderPlace
     {
         probe.Add($"OrderPlaced:{message.Number}");
         return Task.FromResult(Result.Success());
+    }
+}
+public sealed record Export(string CustomerId, int Number);
+
+// Counts the exports running at once, across every server of a test.
+public sealed class Running
+{
+    private int _now;
+    private int _max;
+
+    public int Max => Volatile.Read(ref _max);
+
+    public void Enter()
+    {
+        var now = Interlocked.Increment(ref _now);
+        int max;
+        while (now > (max = Volatile.Read(ref _max)) && Interlocked.CompareExchange(ref _max, now, max) != max)
+        {
+        }
+    }
+
+    public void Leave() => Interlocked.Decrement(ref _now);
+}
+
+public sealed class ExportHandler(Probe probe, Running running) : IMessageHandler<Export>
+{
+    public async Task<Result> HandleAsync(Export message, CancellationToken ct)
+    {
+        running.Enter();
+        try
+        {
+            await Task.Delay(50, ct);
+            probe.Add($"Export:{message.CustomerId}:{message.Number}");
+            return Result.Success();
+        }
+        finally
+        {
+            running.Leave();
+        }
     }
 }

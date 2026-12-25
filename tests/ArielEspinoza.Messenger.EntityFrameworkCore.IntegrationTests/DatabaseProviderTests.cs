@@ -22,8 +22,10 @@ public abstract class DatabaseProviderTests(IDatabaseServer server) : IAsyncDisp
 
     private readonly string _database = $"messenger_{Guid.NewGuid():N}";
     private readonly Probe _probe = new();
+    private readonly Running _running = new();
+    private readonly List<ServiceProvider> _servers = [];
+    private readonly List<IHostedService> _workers = [];
     private ServiceProvider? _provider;
-    private IHostedService? _worker;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -31,9 +33,18 @@ public abstract class DatabaseProviderTests(IDatabaseServer server) : IAsyncDisp
 
     private async Task BuildAsync(bool withFailureQueue = true)
     {
+        _provider = CreateServer(withFailureQueue);
+        await using var scope = _provider.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync(Ct);
+    }
+
+    // One application process: every server of a test shares the database, the probe and the running count.
+    private ServiceProvider CreateServer(bool withFailureQueue = true)
+    {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(_probe);
+        services.AddSingleton(_running);
         services.AddDbContext<AppDbContext>(o => server.Use(o, _database));
         services.AddMessenger(m =>
         {
@@ -41,17 +52,30 @@ public abstract class DatabaseProviderTests(IDatabaseServer server) : IAsyncDisp
                     [Queues.Async, Queues.Failed],
                     o => o.PollingInterval = TimeSpan.FromMilliseconds(50))
                 .AddEntityFrameworkCoreScheduleStore<AppDbContext>()
+                .AddEntityFrameworkCoreLockStore<AppDbContext>()
                 .AddHandler<OrderPlacedHandler>()
+                .AddHandler<ExportHandler>()
                 .Route<OrderPlaced>().To(Queues.Async)
+                .Route<Export>().To(Queues.Async)
+                .WithoutOverlapping<Export>(e => e.CustomerId, o => o.DelayWhenLocked = TimeSpan.FromMilliseconds(100))
                 .AddWorker(Queues.Async);
             if (withFailureQueue)
                 m.FailureQueue(Queues.Failed);
         });
 
-        _provider = services.BuildServiceProvider();
-        await using var scope = _provider.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync(Ct);
+        var provider = services.BuildServiceProvider();
+        _servers.Add(provider);
+        return provider;
     }
+
+    private async Task StartWorkerAsync(ServiceProvider server)
+    {
+        var worker = Assert.Single(server.GetServices<IHostedService>());
+        _workers.Add(worker);
+        await worker.StartAsync(Ct);
+    }
+
+    private IMessageLockStore Locks => Provider.GetRequiredService<IMessageLockStore>();
 
     private async Task<T> InScopeAsync<T>(Func<IServiceProvider, Task<T>> action)
     {
@@ -255,8 +279,7 @@ public abstract class DatabaseProviderTests(IDatabaseServer server) : IAsyncDisp
     public async Task TheWorker_HandlesAMessageDispatchedAndSavedByTheApplication()
     {
         await BuildAsync();
-        _worker = Assert.Single(Provider.GetServices<IHostedService>());
-        await _worker.StartAsync(Ct);
+        await StartWorkerAsync(Provider);
 
         await InScopeAsync(async sp =>
         {
@@ -271,12 +294,81 @@ public abstract class DatabaseProviderTests(IDatabaseServer server) : IAsyncDisp
         Assert.Empty(await RowsAsync());
     }
 
+    [Fact]
+    public async Task AcquiringAFreeKeyAtTheSameTime_OnlyOneWins()
+    {
+        await BuildAsync();
+
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(
+            () => Locks.TryAcquireAsync("customers:42", TimeSpan.FromMinutes(1), Ct), Ct)));
+
+        Assert.Single(attempts, a => a is not null);
+    }
+
+    [Fact]
+    public async Task TakingOverAnExpiredLockAtTheSameTime_OnlyOneWins()
+    {
+        await BuildAsync();
+        Assert.NotNull(await Locks.TryAcquireAsync("customers:42", TimeSpan.FromMilliseconds(1), Ct));
+        await Task.Delay(100, Ct);
+
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(
+            () => Locks.TryAcquireAsync("customers:42", TimeSpan.FromMinutes(1), Ct), Ct)));
+
+        Assert.Single(attempts, a => a is not null);
+    }
+
+    [Fact]
+    public async Task ALock_IsSavedOutsideTheTransactionOfTheApplicationsDbContext()
+    {
+        await BuildAsync();
+
+        await using (var scope = Provider.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var transaction = await context.Database.BeginTransactionAsync(Ct);
+            await using var acquired = await Locks.TryAcquireAsync("customers:42", TimeSpan.FromMinutes(1), Ct);
+            Assert.NotNull(acquired);
+
+            // Visible to another process before the application's transaction ends, and kept after it rolls back.
+            Assert.Null(await Locks.TryAcquireAsync("customers:42", TimeSpan.FromMinutes(1), Ct));
+            await transaction.RollbackAsync(Ct);
+            Assert.Null(await Locks.TryAcquireAsync("customers:42", TimeSpan.FromMinutes(1), Ct));
+
+            Assert.True(await acquired.ReleaseAsync(Ct));
+        }
+
+        Assert.NotNull(await Locks.TryAcquireAsync("customers:42", TimeSpan.FromMinutes(1), Ct));
+    }
+
+    [Fact]
+    public async Task TwoServers_NeverHandleMessagesWithTheSameKeyAtTheSameTime()
+    {
+        const int exports = 10;
+        await BuildAsync();
+        var other = CreateServer();
+        await StartWorkerAsync(Provider);
+        await StartWorkerAsync(other);
+
+        await InScopeAsync(async sp =>
+        {
+            var bus = sp.GetRequiredService<IMessageBus>();
+            for (var i = 0; i < exports; i++)
+                await bus.DispatchAsync(new Export("42", i), Ct);
+            return await sp.GetRequiredService<AppDbContext>().SaveChangesAsync(Ct);
+        });
+
+        await _probe.WaitForAsync(exports);
+        Assert.Equal(Enumerable.Range(0, exports).Select(i => $"Export:42:{i}").Order(), _probe.Entries.Order());
+        Assert.Equal(1, _running.Max);
+    }
+
     public async ValueTask DisposeAsync()
     {
-        if (_worker is not null)
-            await _worker.StopAsync(CancellationToken.None);
-        if (_provider is not null)
-            await _provider.DisposeAsync();
+        foreach (var worker in _workers)
+            await worker.StopAsync(CancellationToken.None);
+        foreach (var server in _servers)
+            await server.DisposeAsync();
         _probe.Dispose();
         GC.SuppressFinalize(this);
     }
