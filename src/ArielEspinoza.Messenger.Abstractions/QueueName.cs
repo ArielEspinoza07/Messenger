@@ -1,8 +1,9 @@
 namespace ArielEspinoza.Messenger.Abstractions;
 
 /// <summary>
-/// The name of a queue: a named destination on a transport. Declare each name once, for example in a static class of
-/// the application, and use that value in routes and transports instead of repeating the string.
+/// The name of a queue: a named destination on a transport. <see cref="Async"/> and <see cref="Failed"/> are the queues
+/// used when none is named; declare any other once, for example in a static class of the application, and use that
+/// value in routes and transports instead of repeating the string.
 /// </summary>
 /// <remarks>
 /// The value is what transports store, so renaming the C# member that holds a queue name is safe; changing the value
@@ -12,6 +13,18 @@ namespace ArielEspinoza.Messenger.Abstractions;
 public sealed record QueueName
 {
     private const int MaxLength = 80;
+
+    /// <summary>
+    /// <c>async</c>: the queue of messages handled later, by a worker, instead of in the dispatch. Used by
+    /// <c>Route&lt;T&gt;().Async()</c> and by a worker or transport added without a queue.
+    /// </summary>
+    public static QueueName Async { get; } = new("async");
+
+    /// <summary>
+    /// <c>failed</c>: the queue of messages that failed for good, kept with their error. Used by a failure queue or
+    /// transport added without a queue.
+    /// </summary>
+    public static QueueName Failed { get; } = new("failed");
 
     /// <summary>Creates a queue name.</summary>
     /// <param name="value">1 to 80 ASCII letters, digits, hyphens or underscores.</param>

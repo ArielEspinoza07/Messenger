@@ -52,4 +52,11 @@ public sealed class QueueNameTests
         Assert.Equal(new QueueName("async"), new QueueName("async"));
         Assert.NotEqual(new QueueName("async"), new QueueName("failed"));
     }
+
+    [Fact]
+    public void TheQueuesUsedWhenNoneIsNamed_AreAsyncAndFailed()
+    {
+        Assert.Equal(new QueueName("async"), QueueName.Async);
+        Assert.Equal(new QueueName("failed"), QueueName.Failed);
+    }
 }
