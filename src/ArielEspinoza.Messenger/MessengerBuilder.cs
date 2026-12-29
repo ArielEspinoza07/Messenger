@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 
@@ -30,6 +31,7 @@ public sealed class MessengerBuilder
     // Declared with attributes on the messages; what is configured in code for the same type wins.
     private readonly Dictionary<Type, string> _declaredAliases = [];
     private readonly Dictionary<Type, MessageRoute> _declaredRoutes = [];
+    private readonly Dictionary<Type, (Func<object, object?>? Key, OverlapOptions Options)> _declaredOverlapping = [];
 
     internal MessengerBuilder(IServiceCollection services) => Services = services;
 
@@ -188,15 +190,16 @@ public sealed class MessengerBuilder
 
     /// <summary>
     /// Reads what the types of <paramref name="assemblies"/> declare about themselves with
-    /// <see cref="AsMessageAttribute"/>: their alias and their route. What is configured in code for the same type wins,
-    /// whatever the order of the calls.
+    /// <see cref="AsMessageAttribute"/> and <see cref="WithoutOverlappingAttribute"/>: their alias, their route and
+    /// whether they overlap. What is configured in code for the same type wins, whatever the order of the calls.
     /// </summary>
     /// <param name="assemblies">The assemblies that hold the messages.</param>
     /// <returns>The builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="assemblies"/> is empty.</exception>
     /// <exception cref="InvalidOperationException">
-    /// An attribute declares nothing, an empty alias, an alias on an interface or abstract class, or an invalid queue.
+    /// An attribute declares nothing, an empty alias, an alias on an interface or abstract class, an invalid queue, a key
+    /// that is not a public property, or an invalid duration.
     /// </exception>
     public MessengerBuilder AddMessagesFromAssemblies(params Assembly[] assemblies)
     {
@@ -213,6 +216,9 @@ public sealed class MessengerBuilder
         {
             if (messageType.GetCustomAttribute<AsMessageAttribute>() is { } message)
                 DeclareMessage(messageType, message);
+
+            if (messageType.GetCustomAttribute<WithoutOverlappingAttribute>() is { } overlapping)
+                DeclareOverlapping(messageType, overlapping);
         }
 
         return this;
@@ -350,6 +356,7 @@ public sealed class MessengerBuilder
 
         var aliases = CodeOverDeclared(_aliases, _declaredAliases);
         var routes = CodeOverDeclared(_routes, _declaredRoutes);
+        var overlapping = CodeOverDeclared(_overlapping, _declaredOverlapping);
 
         var sharedAlias = aliases.GroupBy(a => a.Value).FirstOrDefault(g => g.Count() > 1);
         if (sharedAlias is not null)
@@ -398,7 +405,7 @@ public sealed class MessengerBuilder
             new Dictionary<QueueName, WorkerOptions>(_workers),
             ReadOnlyJsonOptions(),
             schedule,
-            BuildOverlapping(aliases));
+            BuildOverlapping(aliases, overlapping));
     }
 
     // A copy of what is declared with attributes, overwritten by what is configured in code for the same type.
@@ -445,6 +452,47 @@ public sealed class MessengerBuilder
         }
     }
 
+    private void DeclareOverlapping(Type messageType, WithoutOverlappingAttribute overlapping)
+    {
+        var declared = $"[WithoutOverlapping] on '{messageType.Name}'";
+        if (messageType.IsAbstract)
+            throw new InvalidOperationException(
+                $"{declared} has no effect: an abstract class is never handled; declare it on the concrete message types.");
+
+        Func<object, object?>? key = null;
+        if (overlapping.Key is not null)
+        {
+            var property = messageType.GetProperty(overlapping.Key, BindingFlags.Public | BindingFlags.Instance);
+            if (property?.GetMethod is null)
+                throw new InvalidOperationException(
+                    $"{declared} has the key '{overlapping.Key}', which is not a public property of the message.");
+
+            key = property.GetValue;
+        }
+
+        var options = new OverlapOptions();
+        try
+        {
+            options.WhenLocked = overlapping.WhenLocked;
+            if (overlapping.LockFor is not null)
+                options.LockFor = Duration(overlapping.LockFor, nameof(overlapping.LockFor));
+            if (overlapping.DelayWhenLocked is not null)
+                options.DelayWhenLocked = Duration(overlapping.DelayWhenLocked, nameof(overlapping.DelayWhenLocked));
+        }
+        catch (ArgumentOutOfRangeException exception)
+        {
+            throw new InvalidOperationException($"{declared} has an invalid value. {exception.Message}", exception);
+        }
+
+        _declaredOverlapping[messageType] = (key, options);
+
+        TimeSpan Duration(string value, string name) =>
+            value.Contains(':', StringComparison.Ordinal) && TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var duration)
+                ? duration
+                : throw new InvalidOperationException(
+                    $"{declared} has the {name} '{value}', which is not a duration; write it as a TimeSpan, such as \"00:30:00\".");
+    }
+
     private MessengerBuilder AddOverlapping(Type messageType, Func<object, object?>? key, Action<OverlapOptions>? configure)
     {
         if (_overlapping.ContainsKey(messageType))
@@ -458,8 +506,10 @@ public sealed class MessengerBuilder
     }
 
     // After every alias is known: the lock key starts with the alias, or the full name without one.
-    private Dictionary<Type, OverlapRule> BuildOverlapping(Dictionary<Type, string> aliases) =>
-        _overlapping.ToDictionary(
+    private static Dictionary<Type, OverlapRule> BuildOverlapping(
+        Dictionary<Type, string> aliases,
+        Dictionary<Type, (Func<object, object?>? Key, OverlapOptions Options)> overlapping) =>
+        overlapping.ToDictionary(
             o => o.Key,
             o => new OverlapRule(
                 o.Key,

@@ -3,6 +3,7 @@ using System.Reflection.Emit;
 
 using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.Routing;
+using ArielEspinoza.Messenger.Tests.Support;
 
 using Microsoft.Extensions.DependencyInjection;
 
@@ -27,23 +28,13 @@ public sealed class AsMessageTests
         return services.BuildServiceProvider().GetRequiredService<MessengerConfiguration>();
     }
 
-    // An assembly of its own, so a type declared wrongly does not break the other tests that scan this one.
-    private static AssemblyBuilder AssemblyWith(string typeName, bool isInterface, string? alias, string? queue)
-    {
-        var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName($"Messages{Guid.NewGuid():N}"), AssemblyBuilderAccess.Run);
-        var type = assembly.DefineDynamicModule("Messages").DefineType(
+    private static AssemblyBuilder AssemblyWith(string typeName, bool isInterface, string? alias, string? queue) =>
+        DynamicMessages.AssemblyWith(
             typeName,
-            isInterface ? TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract : TypeAttributes.Public | TypeAttributes.Sealed);
-
-        var attribute = typeof(AsMessageAttribute);
-        var constructor = alias is null ? attribute.GetConstructor(Type.EmptyTypes)! : attribute.GetConstructor([typeof(string)])!;
-        PropertyInfo[] properties = queue is null ? [] : [attribute.GetProperty(nameof(AsMessageAttribute.Queue))!];
-        object?[] values = queue is null ? [] : [queue];
-        type.SetCustomAttribute(new CustomAttributeBuilder(constructor, alias is null ? [] : [alias], properties, values));
-
-        type.CreateType();
-        return assembly;
-    }
+            isInterface ? TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract : TypeAttributes.Public | TypeAttributes.Sealed,
+            DynamicMessages.Attribute<AsMessageAttribute>(
+                alias is null ? [] : [alias],
+                queue is null ? [] : [(nameof(AsMessageAttribute.Queue), queue)]));
 
     [Fact]
     public void AMessage_DeclaresItsAliasAndItsQueue()
