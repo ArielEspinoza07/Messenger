@@ -16,10 +16,11 @@ public static class EntityFrameworkCoreTransportExtensions
     /// </summary>
     /// <typeparam name="TContext">The application's <see cref="DbContext"/>, whose model calls <c>AddMessengerMessages</c>.</typeparam>
     /// <param name="messenger">The messenger builder.</param>
-    /// <param name="queues">The queues to store in the table.</param>
+    /// <param name="queues">
+    /// The queues to store in the table; <see cref="QueueName.Async"/> and <see cref="QueueName.Failed"/> without any.
+    /// </param>
     /// <returns>The builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="messenger"/>, <paramref name="queues"/> or one of them is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="queues"/> is empty.</exception>
     /// <exception cref="InvalidOperationException">
     /// The transport of <typeparamref name="TContext"/> is already added, or a queue is already registered on a transport.
     /// </exception>
@@ -28,16 +29,36 @@ public static class EntityFrameworkCoreTransportExtensions
         => messenger.AddEntityFrameworkCoreTransport<TContext>(queues, _ => { });
 
     /// <summary>
+    /// Adds the <see cref="QueueName.Async"/> and <see cref="QueueName.Failed"/> queues, stored in the messages table of
+    /// <typeparamref name="TContext"/>, with settings for polling and reservations. See
+    /// <see cref="AddEntityFrameworkCoreTransport{TContext}(MessengerBuilder, QueueName[])"/>.
+    /// </summary>
+    /// <typeparam name="TContext">The application's <see cref="DbContext"/>, whose model calls <c>AddMessengerMessages</c>.</typeparam>
+    /// <param name="messenger">The messenger builder.</param>
+    /// <param name="configure">Sets polling interval, lock duration and batch size.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The transport of <typeparamref name="TContext"/> is already added, or a queue is already registered on a transport.
+    /// </exception>
+    public static MessengerBuilder AddEntityFrameworkCoreTransport<TContext>(
+        this MessengerBuilder messenger,
+        Action<EntityFrameworkCoreTransportOptions> configure)
+        where TContext : DbContext
+        => messenger.AddEntityFrameworkCoreTransport<TContext>([], configure);
+
+    /// <summary>
     /// Adds queues stored in the messages table of <typeparamref name="TContext"/>, with settings for polling and
     /// reservations. See <see cref="AddEntityFrameworkCoreTransport{TContext}(MessengerBuilder, QueueName[])"/>.
     /// </summary>
     /// <typeparam name="TContext">The application's <see cref="DbContext"/>, whose model calls <c>AddMessengerMessages</c>.</typeparam>
     /// <param name="messenger">The messenger builder.</param>
-    /// <param name="queues">The queues to store in the table.</param>
+    /// <param name="queues">
+    /// The queues to store in the table; <see cref="QueueName.Async"/> and <see cref="QueueName.Failed"/> without any.
+    /// </param>
     /// <param name="configure">Sets polling interval, lock duration and batch size.</param>
     /// <returns>The builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">An argument or one of the queues is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="queues"/> is empty.</exception>
     /// <exception cref="InvalidOperationException">
     /// The transport of <typeparamref name="TContext"/> is already added, or a queue is already registered on a transport.
     /// </exception>
@@ -48,6 +69,7 @@ public static class EntityFrameworkCoreTransportExtensions
         where TContext : DbContext
     {
         ArgumentNullException.ThrowIfNull(messenger);
+        ArgumentNullException.ThrowIfNull(queues);
         ArgumentNullException.ThrowIfNull(configure);
 
         if (messenger.Services.Any(d => d.ServiceType == typeof(TransportSettings<TContext>)))
@@ -57,7 +79,7 @@ public static class EntityFrameworkCoreTransportExtensions
         var options = new EntityFrameworkCoreTransportOptions();
         configure(options);
 
-        messenger.AddTransport<EntityFrameworkCoreTransport<TContext>>(queues);
+        messenger.AddTransport<EntityFrameworkCoreTransport<TContext>>(queues.Length == 0 ? [QueueName.Async, QueueName.Failed] : queues);
         messenger.Services.AddSingleton(new TransportSettings<TContext>(options));
         messenger.Services.TryAddSingleton<MessengerMessageSerializer>();
         messenger.Services.TryAddScoped<EntityFrameworkCoreSender<TContext>>();

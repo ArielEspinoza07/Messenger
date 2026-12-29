@@ -11,6 +11,23 @@ public static class MessengerModelBuilderExtensions
     internal const int MaxLockKeyLength = 200;
 
     /// <summary>
+    /// Maps every Messenger table: the queued messages (<c>messenger_messages</c>), the schedule state
+    /// (<c>messenger_schedules</c>) and the message locks (<c>messenger_locks</c>). Call it from <c>OnModelCreating</c>
+    /// of the application's <see cref="DbContext"/>, then add a migration: Messenger never creates tables itself. Call
+    /// <see cref="AddMessengerMessages"/>, <see cref="AddMessengerSchedules"/> or <see cref="AddMessengerLocks"/>
+    /// instead to map only some of them, or to name them.
+    /// </summary>
+    /// <param name="modelBuilder">The model builder.</param>
+    /// <param name="schema">The schema of the tables, or <see langword="null"/> for the default one.</param>
+    /// <returns>The same <paramref name="modelBuilder"/>, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <see langword="null"/>.</exception>
+    public static ModelBuilder AddMessenger(this ModelBuilder modelBuilder, string? schema = null) =>
+        modelBuilder
+            .AddMessengerMessages(schema: schema)
+            .AddMessengerSchedules(schema: schema)
+            .AddMessengerLocks(schema: schema);
+
+    /// <summary>
     /// Maps the table that holds the queued messages. Call it from <c>OnModelCreating</c> of the application's
     /// <see cref="DbContext"/>, then add a migration: Messenger never creates tables itself.
     /// </summary>
