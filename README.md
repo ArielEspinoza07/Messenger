@@ -178,6 +178,40 @@ nobody can read. Give messages that wait long in a queue, or cross applications,
 messenger.Message<OrderPlaced>("orders.placed");
 ```
 
+### Declared on the message
+
+The alias, the route and [overlapping](#messages-without-overlapping) can be declared on the message itself, with
+attributes of `ArielEspinoza.Messenger.Abstractions`, and read with `AddMessagesFromAssemblies`:
+
+```csharp
+[AsMessage("orders.placed", Queue = QueueName.AsyncValue)]
+public sealed record OrderPlaced(Guid OrderId, string CustomerEmail);
+
+[AsMessage(Queue = "async")] // every domain event, through the interface
+public interface IDomainEvent;
+
+[AsMessage("customers.sync", Queue = "async")]
+[WithoutOverlapping(Key = nameof(CustomerId), LockFor = "00:30:00")]
+public sealed record SyncCustomer(string CustomerId);
+```
+
+```csharp
+messenger
+    .AddHandlersFromAssemblies(typeof(Program).Assembly)
+    .AddMessagesFromAssemblies(typeof(OrderPlaced).Assembly);
+```
+
+What is configured in code for the same type wins, whatever the order of the calls: a test or an environment can
+route a message elsewhere, or handle it synchronously with `Sync()`, without touching the message. Attributes take
+constants only, so queues are written as text (`QueueName.AsyncValue` holds `"async"`), a key is the name of a
+property and durations are `TimeSpan` text; a key computed from several properties is declared in code. A queue that
+no transport holds, an alias on an interface, a key that is not a property or a duration that cannot be read throws
+at startup.
+
+The attributes make the project of your messages reference the Abstractions package. Keep the configuration in code
+instead when messages live in a domain that should not know about queues.
+
+
 ### JSON options
 
 Queued messages are serialized with System.Text.Json, starting from the web defaults (camelCase names). Add
@@ -416,6 +450,9 @@ messenger
     .WithoutOverlapping<SyncCustomer>(m => m.CustomerId)                        // one at a time per customer
     .WithoutOverlapping<ImportFeed>(m => m.FeedId, o => o.LockFor = TimeSpan.FromMinutes(30));
 ```
+
+Or on the message, with `[WithoutOverlapping(Key = nameof(FeedId), LockFor = "00:30:00")]`; see
+[Declared on the message](#declared-on-the-message).
 
 The lock is taken before any handle middleware runs and released when the handlers finish, whatever the outcome. Its
 key is the message alias (or full type name), plus the message key: `SyncCustomer:42`. An empty key is an error.
