@@ -27,6 +27,14 @@ public sealed class RouteBuilder
     }
 
     /// <summary>
+    /// Sends the messages to <see cref="QueueName.Async"/>, the queue of messages handled later by a worker. The same as
+    /// <c>To(QueueName.Async)</c>.
+    /// </summary>
+    /// <returns>The messenger builder, for chaining.</returns>
+    /// <exception cref="InvalidOperationException">The type already has a route.</exception>
+    public MessengerBuilder Async() => To(QueueName.Async);
+
+    /// <summary>
     /// Handles the messages in the dispatch itself. Unrouted messages already are; use it to exclude a type from a
     /// route set on its base class or interface.
     /// </summary>

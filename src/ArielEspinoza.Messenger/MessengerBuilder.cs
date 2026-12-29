@@ -76,6 +76,14 @@ public sealed class MessengerBuilder
         return this;
     }
 
+    /// <summary>
+    /// Sets <see cref="QueueName.Failed"/> as the queue that receives messages that failed for good. Without a failure
+    /// queue, they are dropped and logged.
+    /// </summary>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="InvalidOperationException">A failure queue is already set.</exception>
+    public MessengerBuilder FailureQueue() => FailureQueue(QueueName.Failed);
+
     /// <summary>Sets the queue that receives messages that failed for good.</summary>
     /// <param name="queue">A queue registered on a transport.</param>
     /// <returns>The builder, for chaining.</returns>
@@ -192,6 +200,16 @@ public sealed class MessengerBuilder
     public MessengerBuilder UseHandleMiddleware<TMiddleware>()
         where TMiddleware : class, IMessageMiddleware
         => AddMiddleware<TMiddleware>(_handleMiddleware, "handle");
+
+    /// <summary>
+    /// Adds a worker that consumes <see cref="QueueName.Async"/> in the background, in this process. See
+    /// <see cref="AddWorker(QueueName, Action{WorkerOptions}?)"/>.
+    /// </summary>
+    /// <param name="configure">Sets concurrency and retries; the defaults apply without it.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentException">The options set a maximum delay shorter than the initial delay.</exception>
+    /// <exception cref="InvalidOperationException">The queue already has a worker.</exception>
+    public MessengerBuilder AddWorker(Action<WorkerOptions>? configure = null) => AddWorker(QueueName.Async, configure);
 
     /// <summary>
     /// Adds a worker that consumes <paramref name="queue"/> in the background, in this process: a web application or a
