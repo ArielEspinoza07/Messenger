@@ -52,31 +52,34 @@ public sealed class SendOrderConfirmation(IEmailSender email) : IMessageHandler<
 
 ### 2. Configuration, in a file of its own
 
-Keep `Program.cs` short: declare your queues once and configure Messenger in an extension method.
+Keep `Program.cs` short: configure Messenger in an extension method. `QueueName.Async` holds the messages handled
+later by a worker, and `QueueName.Failed` those that failed for good; every method below uses them when no queue is
+named.
 
 ```csharp
 using ArielEspinoza.Messenger;
-using ArielEspinoza.Messenger.Abstractions;
 using ArielEspinoza.Messenger.EntityFrameworkCore;
 
 namespace MyApp.Messaging;
-
-// Your queue names, declared once: no route repeats a string.
-public static class AppQueues
-{
-    public static readonly QueueName Async = new("async");
-    public static readonly QueueName Failed = new("failed");
-}
 
 public static class MessagingServiceCollectionExtensions
 {
     public static IServiceCollection AddAppMessenger(this IServiceCollection services) =>
         services.AddMessenger(messenger => messenger
-            .AddHandlersFromAssemblies(typeof(AppQueues).Assembly)
-            .AddEntityFrameworkCoreTransport<AppDbContext>(AppQueues.Async, AppQueues.Failed)
-            .Route<OrderPlaced>().To(AppQueues.Async)
-            .FailureQueue(AppQueues.Failed)
-            .AddWorker(AppQueues.Async));
+            .AddHandlersFromAssemblies(typeof(MessagingServiceCollectionExtensions).Assembly)
+            .AddEntityFrameworkCore<AppDbContext>() // the async and failed queues, the schedule state and the locks
+            .Route<OrderPlaced>().Async()           // handled later, by the worker
+            .FailureQueue()                         // keeps what failed for good in the failed queue
+            .AddWorker());                          // consumes the async queue in this process
+}
+```
+
+Map the Messenger tables in your `DbContext` and add a migration; Messenger never creates tables:
+
+```csharp
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    modelBuilder.AddMessenger(); // messenger_messages, messenger_schedules and messenger_locks
 }
 ```
 
@@ -86,26 +89,59 @@ builder.Services.AddDbContext<AppDbContext>(o => o.UseNpgsql(connectionString));
 builder.Services.AddAppMessenger();
 ```
 
+The worker and the failure queue stay explicit: an API and a worker service deployed apart configure the same
+messages, and only the worker service calls `AddWorker()`. Without a failure queue, a message that failed for good is
+dropped and logged.
+
+Other queues are declared once, in a class of your own, and named where they are used:
+
+```csharp
+public static class AppQueues
+{
+    public static readonly QueueName Emails = new("emails");
+}
+
+messenger
+    .AddEntityFrameworkCore<AppDbContext>([QueueName.Async, AppQueues.Emails, QueueName.Failed])
+    .Route<SendWelcomeEmail>().To(AppQueues.Emails)
+    .AddWorker()
+    .AddWorker(AppQueues.Emails);
+```
+
 `AddMessenger` validates the configuration at startup: a route, the failure queue or a worker on a queue no transport
 holds, a transport that is not registered, or a worker on the failure queue throws an `InvalidOperationException`
 before the application serves a request.
 
 ### 3. Dispatch
 
+Dispatch where you write, in the same unit of work as your changes. With the EF Core transport, the message is added
+to the `DbContext` of the request, and your `SaveChangesAsync` saves it with your changes, in one transaction:
+
 ```csharp
-app.MapPost("/orders", async (PlaceOrder request, AppDbContext db, IMessageBus bus, CancellationToken ct) =>
+public sealed class PlaceOrderAction(AppDbContext db, IMessageBus bus)
 {
-    var order = Order.Place(request.CustomerEmail);
-    db.Orders.Add(order);
+    public async Task<Result<Guid>> ExecuteAsync(PlaceOrder request, CancellationToken ct)
+    {
+        var order = Order.Place(request.CustomerEmail);
+        db.Orders.Add(order);
 
-    var dispatched = await bus.DispatchAsync(new OrderPlaced(order.Id, order.CustomerEmail), ct);
-    if (dispatched.IsFailure)
-        return Results.Problem(dispatched.Error.Message, statusCode: dispatched.Error.Type.StatusCode);
+        var dispatched = await bus.DispatchAsync(new OrderPlaced(order.Id, order.CustomerEmail), ct);
+        if (dispatched.IsFailure)
+            return dispatched.Error;
 
-    await db.SaveChangesAsync(ct); // Saves the order and the message, in one transaction.
-    return Results.Created($"/orders/{order.Id}", order.Id);
-});
+        await db.SaveChangesAsync(ct); // Saves the order and the message, in one transaction.
+        return order.Id;
+    }
+}
 ```
+
+```csharp
+app.MapPost("/orders", async (PlaceOrder request, PlaceOrderAction placeOrder, CancellationToken ct) =>
+    (await placeOrder.ExecuteAsync(request, ct)).Match(
+        id => Results.Created($"/orders/{id}", id),
+        failure => failure.ToProblemDetails())); // ArielEspinoza.Results.AspNetCore
+```
+
 
 The `Result` of `DispatchAsync` depends on the route:
 
@@ -125,7 +161,7 @@ Messages without a route are handled synchronously. Route by exact type, base cl
 route wins.
 
 ```csharp
-messenger.Route<IDomainEvent>().To(AppQueues.Async);   // every domain event…
+messenger.Route<IDomainEvent>().Async();               // every domain event…
 messenger.Route<OrderPaid>().Sync();                   // …except this one
 ```
 
@@ -193,7 +229,7 @@ After the last retry, the message goes to the failure queue with the error in an
 failure queue, it is dropped and logged as an error.
 
 ```csharp
-messenger.AddWorker(AppQueues.Async, worker =>
+messenger.AddWorker(worker =>
 {
     worker.Concurrency = 4;                         // default 1
     worker.MaxRetries = 5;                          // default 3
@@ -284,7 +320,7 @@ messenger.Schedule(schedule =>
     schedule.Send(new Reconcile()).Cron("0 */6 * * *");
 });
 
-messenger.Route<RetryGatewayTimeouts>().To(AppQueues.Async);
+messenger.Route<RetryGatewayTimeouts>().Async();
 ```
 
 Each scheduled message goes through the bus, so **its route decides where it runs**. Route jobs to a queue: the
@@ -331,7 +367,8 @@ own time. `PreviousAt` is the occurrence before it by the calendar. Handlers rea
 
 The scheduler keeps the last occurrence of each entry in a store. By default the store is in memory: each occurrence
 is sent once per process, and a restart forgets everything. Keep it in your `DbContext` instead, so missed runs are
-caught up after a restart and each occurrence is sent once across every server that runs the schedule:
+caught up after a restart and each occurrence is sent once across every server that runs the schedule.
+`AddEntityFrameworkCore<AppDbContext>()` already does; to keep only the schedule state there:
 
 ```csharp
 messenger.AddEntityFrameworkCoreScheduleStore<AppDbContext>();
@@ -400,7 +437,8 @@ message: a handling that outlasts it is logged as a warning, as another message 
 meanwhile.
 
 By default, locks are kept in memory: they exclude messages within one process, whatever its workers and concurrency.
-With several servers, keep them in your `DbContext`:
+With several servers, keep them in your `DbContext`. `AddEntityFrameworkCore<AppDbContext>()` already does; to keep only
+the locks there:
 
 ```csharp
 messenger.AddEntityFrameworkCoreLockStore<AppDbContext>();
@@ -425,21 +463,28 @@ It works with any relational provider: messages are reserved with a conditional 
 SQL. The transport and the schedule store are tested on SQLite, PostgreSQL and SQL Server, including readers competing
 for the same messages.
 
-Map the table in your model, then add a migration as for any other table; Messenger never creates tables:
+`AddEntityFrameworkCore<AppDbContext>()` keeps everything Messenger stores in your `DbContext`: the queues, the
+schedule state and the message locks. Map the tables in your model, then add a migration as for any other table;
+Messenger never creates tables:
 
 ```csharp
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        modelBuilder.AddMessengerMessages(); // table "messenger_messages"; name and schema are optional parameters
+        modelBuilder.AddMessenger(); // messenger_messages, messenger_schedules and messenger_locks; the schema is optional
     }
 }
 ```
 
 ```bash
-dotnet ef migrations add AddMessengerMessages
+dotnet ef migrations add AddMessenger
 ```
+
+To keep only some of them, add the parts: `AddEntityFrameworkCoreTransport<AppDbContext>()`,
+`AddEntityFrameworkCoreScheduleStore<AppDbContext>()` and `AddEntityFrameworkCoreLockStore<AppDbContext>()`, mapped by
+`AddMessengerMessages()`, `AddMessengerSchedules()` and `AddMessengerLocks()`, whose table name and schema are optional
+parameters.
 
 Every queue of the transport shares the table. Workers poll it, reserve each message with a conditional update
 (no provider-specific locking: it works the same on SQL Server, PostgreSQL, MySQL and SQLite) and delete it once
@@ -447,7 +492,7 @@ handled. The `MessageType` and `ErrorCode` columns (the latter set only on faile
 to filter and to read with plain SQL.
 
 ```csharp
-messenger.AddEntityFrameworkCoreTransport<AppDbContext>([AppQueues.Async, AppQueues.Failed], transport =>
+messenger.AddEntityFrameworkCore<AppDbContext>(transport =>
 {
     transport.PollingInterval = TimeSpan.FromSeconds(2); // wait when a queue is empty; default 1 s
     transport.LockDuration = TimeSpan.FromMinutes(10);   // reservation of a received message; default 5 min
@@ -507,9 +552,9 @@ process stops.
 ```csharp
 services.AddMessenger(messenger => messenger
     .AddHandler<SendOrderConfirmation>()
-    .AddInMemoryTransport(AppQueues.Async)
-    .Route<OrderPlaced>().To(AppQueues.Async)
-    .AddWorker(AppQueues.Async));
+    .AddInMemoryTransport()
+    .Route<OrderPlaced>().Async()
+    .AddWorker());
 ```
 
 To test a handler alone, call `HandleAsync` directly: it is a plain class.
