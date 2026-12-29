@@ -58,5 +58,7 @@ public sealed class QueueNameTests
     {
         Assert.Equal(new QueueName("async"), QueueName.Async);
         Assert.Equal(new QueueName("failed"), QueueName.Failed);
+        Assert.Equal(QueueName.AsyncValue, QueueName.Async.Value);
+        Assert.Equal(QueueName.FailedValue, QueueName.Failed.Value);
     }
 }

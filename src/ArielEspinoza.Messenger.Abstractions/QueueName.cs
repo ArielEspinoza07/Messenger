@@ -14,17 +14,23 @@ public sealed record QueueName
 {
     private const int MaxLength = 80;
 
+    /// <summary>The value of <see cref="Async"/>, for attributes, which take constants only.</summary>
+    public const string AsyncValue = "async";
+
+    /// <summary>The value of <see cref="Failed"/>, for attributes, which take constants only.</summary>
+    public const string FailedValue = "failed";
+
     /// <summary>
     /// <c>async</c>: the queue of messages handled later, by a worker, instead of in the dispatch. Used by
     /// <c>Route&lt;T&gt;().Async()</c> and by a worker or transport added without a queue.
     /// </summary>
-    public static QueueName Async { get; } = new("async");
+    public static QueueName Async { get; } = new(AsyncValue);
 
     /// <summary>
     /// <c>failed</c>: the queue of messages that failed for good, kept with their error. Used by a failure queue or
     /// transport added without a queue.
     /// </summary>
-    public static QueueName Failed { get; } = new("failed");
+    public static QueueName Failed { get; } = new(FailedValue);
 
     /// <summary>Creates a queue name.</summary>
     /// <param name="value">1 to 80 ASCII letters, digits, hyphens or underscores.</param>

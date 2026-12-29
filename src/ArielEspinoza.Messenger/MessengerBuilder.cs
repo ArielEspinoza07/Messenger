@@ -27,6 +27,10 @@ public sealed class MessengerBuilder
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
     private readonly Dictionary<Type, (Func<object, object?>? Key, OverlapOptions Options)> _overlapping = [];
 
+    // Declared with attributes on the messages; what is configured in code for the same type wins.
+    private readonly Dictionary<Type, string> _declaredAliases = [];
+    private readonly Dictionary<Type, MessageRoute> _declaredRoutes = [];
+
     internal MessengerBuilder(IServiceCollection services) => Services = services;
 
     /// <summary>The service collection, for packages that extend the builder, such as transports.</summary>
@@ -182,6 +186,38 @@ public sealed class MessengerBuilder
         return this;
     }
 
+    /// <summary>
+    /// Reads what the types of <paramref name="assemblies"/> declare about themselves with
+    /// <see cref="AsMessageAttribute"/>: their alias and their route. What is configured in code for the same type wins,
+    /// whatever the order of the calls.
+    /// </summary>
+    /// <param name="assemblies">The assemblies that hold the messages.</param>
+    /// <returns>The builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="assemblies"/> is empty.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// An attribute declares nothing, an empty alias, an alias on an interface or abstract class, or an invalid queue.
+    /// </exception>
+    public MessengerBuilder AddMessagesFromAssemblies(params Assembly[] assemblies)
+    {
+        ArgumentNullException.ThrowIfNull(assemblies);
+        if (assemblies.Length == 0)
+            throw new ArgumentException("At least one assembly must be provided to scan for messages.", nameof(assemblies));
+
+        var messageTypes = assemblies
+            .Distinct()
+            .SelectMany(a => a.GetTypes())
+            .Where(t => !t.IsGenericTypeDefinition && (t.IsClass || t.IsInterface));
+
+        foreach (var messageType in messageTypes)
+        {
+            if (messageType.GetCustomAttribute<AsMessageAttribute>() is { } message)
+                DeclareMessage(messageType, message);
+        }
+
+        return this;
+    }
+
     /// <summary>Adds middleware that runs once when a message is dispatched, before it is sent or handled.</summary>
     /// <typeparam name="TMiddleware">The middleware, registered with a scoped lifetime.</typeparam>
     /// <returns>The builder, for chaining.</returns>
@@ -312,7 +348,15 @@ public sealed class MessengerBuilder
             $"{usage} targets queue '{queue}', which is not registered on any transport. "
             + (_transports.Count == 0 ? "No queue is registered." : $"Registered: {registered}.");
 
-        foreach (var (messageType, route) in _routes)
+        var aliases = CodeOverDeclared(_aliases, _declaredAliases);
+        var routes = CodeOverDeclared(_routes, _declaredRoutes);
+
+        var sharedAlias = aliases.GroupBy(a => a.Value).FirstOrDefault(g => g.Count() > 1);
+        if (sharedAlias is not null)
+            throw new InvalidOperationException(
+                $"Alias '{sharedAlias.Key}' is used by {string.Join(" and ", sharedAlias.Select(a => $"'{a.Key.Name}'").Order(StringComparer.Ordinal))}.");
+
+        foreach (var (messageType, route) in routes)
         {
             if (route.Queue is { } queue && !_transports.ContainsKey(queue))
                 throw new InvalidOperationException(Unregistered($"The route of '{messageType.Name}'", queue));
@@ -342,19 +386,63 @@ public sealed class MessengerBuilder
                     $"Transport '{transportType.Name}' has queues but is not registered in the service collection.");
         }
 
-        var schedule = BuildSchedule();
+        var schedule = BuildSchedule(aliases);
 
         return new MessengerConfiguration(
-            new Dictionary<Type, MessageRoute>(_routes),
+            routes,
             new Dictionary<QueueName, Type>(_transports),
             _failureQueue,
-            new Dictionary<Type, string>(_aliases),
+            aliases,
             [.. _dispatchMiddleware],
             [.. _handleMiddleware],
             new Dictionary<QueueName, WorkerOptions>(_workers),
             ReadOnlyJsonOptions(),
             schedule,
-            BuildOverlapping());
+            BuildOverlapping(aliases));
+    }
+
+    // A copy of what is declared with attributes, overwritten by what is configured in code for the same type.
+    private static Dictionary<Type, T> CodeOverDeclared<T>(Dictionary<Type, T> code, Dictionary<Type, T> declared)
+    {
+        var merged = new Dictionary<Type, T>(declared);
+        foreach (var (type, value) in code)
+            merged[type] = value;
+
+        return merged;
+    }
+
+    private void DeclareMessage(Type messageType, AsMessageAttribute message)
+    {
+        var declared = $"[AsMessage] on '{messageType.Name}'";
+        if (message.Alias is null && message.Queue is null)
+            throw new InvalidOperationException($"{declared} declares nothing: give it an alias, a queue or both.");
+
+        if (message.Alias is not null)
+        {
+            if (string.IsNullOrWhiteSpace(message.Alias))
+                throw new InvalidOperationException($"{declared} has an empty alias.");
+
+            if (messageType.IsAbstract)
+                throw new InvalidOperationException(
+                    $"{declared} gives an alias to an interface or abstract class; an alias names a concrete message type.");
+
+            _declaredAliases[messageType] = message.Alias;
+        }
+
+        if (message.Queue is not null)
+        {
+            QueueName queue;
+            try
+            {
+                queue = new QueueName(message.Queue);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new InvalidOperationException($"{declared} has an invalid queue. {exception.Message}", exception);
+            }
+
+            _declaredRoutes[messageType] = new MessageRoute(queue);
+        }
     }
 
     private MessengerBuilder AddOverlapping(Type messageType, Func<object, object?>? key, Action<OverlapOptions>? configure)
@@ -370,21 +458,21 @@ public sealed class MessengerBuilder
     }
 
     // After every alias is known: the lock key starts with the alias, or the full name without one.
-    private Dictionary<Type, OverlapRule> BuildOverlapping() =>
+    private Dictionary<Type, OverlapRule> BuildOverlapping(Dictionary<Type, string> aliases) =>
         _overlapping.ToDictionary(
             o => o.Key,
             o => new OverlapRule(
                 o.Key,
-                _aliases.TryGetValue(o.Key, out var alias) ? alias : o.Key.FullName ?? o.Key.Name,
+                aliases.TryGetValue(o.Key, out var alias) ? alias : o.Key.FullName ?? o.Key.Name,
                 o.Value.Key,
                 o.Value.Options.LockFor,
                 o.Value.Options.WhenLocked,
                 o.Value.Options.DelayWhenLocked));
 
-    private List<ScheduleEntry> BuildSchedule()
+    private List<ScheduleEntry> BuildSchedule(Dictionary<Type, string> aliases)
     {
         var entries = _scheduleEntries
-            .Select(e => e.Build(_scheduleTimeZone ?? TimeZoneInfo.Utc, _aliases))
+            .Select(e => e.Build(_scheduleTimeZone ?? TimeZoneInfo.Utc, aliases))
             .ToList();
 
         var duplicate = entries.GroupBy(e => e.Name).FirstOrDefault(g => g.Count() > 1);
